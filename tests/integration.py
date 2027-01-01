@@ -6,6 +6,7 @@ import commands
 import data_types
 import getrandom
 import heap
+import persistence
 import protocol
 from common import server
 from results import run
@@ -54,11 +55,16 @@ def test_heap(arch):
         heap.memory_limit(port)
 
 
+def test_persistence(arch):
+    persistence.persistence(arch)
+
+
 SUITES = {
     "commands": test_commands,
     "protocol": test_protocol,
     "heap": test_heap,
     "random": getrandom.random_source,
+    "persistence": test_persistence,
 }
 
 

@@ -2,6 +2,12 @@
 // with its size << 32 and the offset of its slot, or 0 once it is dead. Keys
 // that change size leave dead records behind until the heap is compacted.
 
+// Mark the store as changed since the last snapshot. Clobbers V.
+.macro changed
+    num V, 1
+    store V, M, DIRTY
+.endm
+
 .macro value_length dst
     load32 \dst, S, VAL_LEN
     mask \dst, 0xffffff
@@ -107,7 +113,7 @@ assign_value:
     load_pair B, C, M, ARGS+32
     copy
     load D, M, DEADLINE
-// Set slot S's expiration to D.
+// Set slot S's expiration to D and mark dirty. Used on restore too.
 // Return 1 in V for EXPIRE.
 set_expiry:
     store D, S, EXPIRY
@@ -119,7 +125,7 @@ set_expiry:
 earlier_expiry:
     store D, M, NEXT_EXPIRY
 expiry_set:
-    num V, 1
+    changed
     ret
 
 // Scan at most V bytes plus the last record. Between calls [N,P) is a gap.

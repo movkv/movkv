@@ -6,6 +6,7 @@ $(error Unsupported ARCH '$(ARCH)'. Choose arm64 or amd64)
 endif
 endif
 PORT ?= 6379
+VOLUME ?= movkv-data
 REPO ?= imelnichenko/movkv
 TAG ?= latest
 IMAGE = movkv:$(ARCH)
@@ -52,7 +53,7 @@ load: archive
 
 run: load
 	docker run --rm --init --read-only --cap-drop=ALL --platform linux/$(ARCH) \
-		-p 127.0.0.1:$(PORT):6379 $(IMAGE)
+		-e MOVKV_SAVE_INTERVAL -v $(VOLUME):/data -p 127.0.0.1:$(PORT):6379 $(IMAGE)
 
 # Bake links these components directly. Load one only when requested.
 .PHONY: llvm python docker-cli redis zopfli cli
@@ -82,7 +83,7 @@ test-image:
 test-random-image:
 	$(BAKE) test-random
 
-SUITES = integration fast commands protocol heap random
+SUITES = integration fast commands protocol heap persistence random
 .PHONY: $(addprefix test-,$(SUITES))
 test test-random test-integration: test-random-image
 test $(addprefix test-,$(SUITES)): load test-image

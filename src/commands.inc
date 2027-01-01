@@ -95,7 +95,7 @@ release:
     diff V, M
     store V, M, FREE
     num V, 0
-    store V, S, TAG
+    store V, S, TAG                 // snapshots skip unused slots
     ret
 
 // Insert the first argument after a missed lookup, using its E and F.
@@ -541,6 +541,7 @@ get_delete:
     string_key reply_nil
     value_of P, N
     invoke release
+    changed
     reg B, P
     reg C, N
     jmp reply_bulk
@@ -873,6 +874,7 @@ delete_next:
     load V, M, REMOVING
     if_zero V, delete_advance
     invoke release
+    changed
 delete_advance:
     plus P, 16
     load V, M, ARGC
@@ -961,7 +963,7 @@ expire_now:
     invoke first_key
     if_zero V, reply_number
     invoke release
-    num V, 1
+    changed
     jmp reply_number
 persist:
     arity 2
@@ -971,7 +973,7 @@ persist:
     if_zero V, reply_number
     num D, 0
     store D, S, EXPIRY
-    num V, 1
+    changed
     jmp reply_number
 ttl:
     num N, 1000

@@ -1,6 +1,47 @@
 # MovKV
 
-MovKV is an in-memory key-value server written in assembly for Linux on ARM64 and x86-64. Run `make run` to start it on localhost and `make cli` in another terminal to connect.
+MovKV is a key-value server written in assembly that calls the Linux kernel directly. It keeps strings, hashes, lists, sets and sorted sets in memory, saves them to a volume and supports a subset of Redis commands, so `redis-cli` works with it.
+
+## Run
+
+Add the service and its volume to `compose.yaml`.
+
+```yaml
+services:
+  movkv:
+    image: imelnichenko/movkv
+    read_only: true
+    cap_drop: [ALL]
+    ports:
+      - 127.0.0.1:6379:6379
+    volumes:
+      - movkv-data:/data
+
+volumes:
+  movkv-data:
+```
+
+Other services connect to `movkv:6379`. Omit `ports` if only those services need access. With the port published, try it from the host.
+
+```sh
+docker compose up -d movkv
+redis-cli PING
+redis-cli SET greeting hello
+redis-cli GET greeting
+```
+
+The replies are `PONG`, `OK` and `hello`.
+
+To change how often MovKV saves, add this setting to the service.
+
+```yaml
+    environment:
+      MOVKV_SAVE_INTERVAL: 5             # Seconds after the first change (default 5)
+```
+
+MovKV saves pending changes on `docker stop` without waiting for the timer. A crash can lose changes since the last completed snapshot. Without a volume, keys live in memory only.
+
+MovKV logs startup, save failures and unknown commands.
 
 ## Commands
 
@@ -141,13 +182,33 @@ The limits are fixed when the image is built.
 
 ## Inside
 
+A `GET` follows the hash index to a slot that points to the key and value in the heap. To save a snapshot, MovKV walks the slots in order and writes each live record to a temporary file.
+
+```text
+   Clients (TCP 6379)          Save timer or shutdown
+            │                             │
+            ▼                             ▼
+┌───────────────── epoll event loop ──────────────────┐
+│     RESP parser                  Snapshot writer    ├──► /data/movkv.tmp
+│           │                             ▲           │
+│           ▼                             │           │
+│   Command handlers                      │           │
+└───────────┬─────────────────────────────┼───────────┘
+            │                             │
+┌───────────┼─────── Memory arena ────────┼───────────┐
+│           ▼                             │           │
+│      Hash index ──► Key slots ──► Heap records      │
+└─────────────────────────────────────────────────────┘
+```
+
 - **One source, two architectures.** The server logic is written once with macros. `amd64.inc` and `arm64.inc` turn them into registers, instructions and system call numbers.
 - **No linker.** `elf.inc` contains a handwritten ELF header. Clang assembles the source and `llvm-objcopy` extracts the finished executable.
-- **One event loop.** A single thread serves all clients through `epoll`.
+- **One event loop.** A single thread serves all clients through `epoll`. Signals and the save timer arrive as events in the same loop, so an idle server never wakes up.
 - **One block of memory.** The server reserves its address space once at startup. The kernel adds pages as they are used. MovKV returns unused heap pages when the store shrinks and releases each client's buffer pages on disconnect. This works with pages of 4, 16 and 64 KiB.
 - **Packed collections.** Each collection fits in a single record. Lookups and updates scan its entries.
 - **Expiration.** MovKV tracks the earliest possible expiration. When a write needs space, it skips the scan for expired keys until that time.
 - **Compaction.** When unused record space exceeds half the live data plus 32 KiB, MovKV starts moving live records together. It scans about 256 KiB at a time, finishing the current record before checking for ready clients. A write that reaches the end of the heap can wait for compaction to finish.
+- **Safe snapshots.** Requests wait while MovKV writes the temporary file. A child process then adds a checksum, syncs the file and renames it to `/data/movkv.db`. On shutdown the server completes these steps itself. If the checksum is missing or invalid at startup, the server refuses to start and leaves the file alone.
 - **A fast clock.** The time comes from the kernel's vDSO, without a system call. If the vDSO is missing, the server falls back to `clock_gettime`.
 
 See [Building MovKV](docker/README.md). Run `make test` to test the host architecture or `make test-both` for both targets.

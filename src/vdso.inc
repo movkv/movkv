@@ -17,16 +17,8 @@ clock_version:
 clock_strings_end:
 .balign 4, 0
 
-// P is the initial stack pointer. Skip argc, argv, NULL, envp and NULL.
+// P points to the auxiliary vector just past the environment.
 resolve_clock:
-    load V, P, 0
-    lshift V, 3
-    sum P, V
-    plus P, 16
-skip_env:
-    load V, P, 0
-    plus P, 8
-    if_nonzero V, skip_env
 find_aux:
     load V, P, 0
     if_zero V, resolve_done
