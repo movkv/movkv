@@ -1,0 +1,8 @@
+*
+!docker/
+!src/
+!tests/
+tests/*
+!tests/getrandom.inc
+**/__pycache__/
+**/.DS_Store

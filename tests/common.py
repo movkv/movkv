@@ -1,0 +1,104 @@
+"""Docker fixtures, RESP2 client and assertions shared by the test suites."""
+import contextlib
+import socket
+import subprocess
+import time
+
+TEST_IMAGE = "movkv-tests"
+LARGEST = bytes(range(256)) * 256  # 64 KiB, the longest value
+REQUEST = 69632  # bytes in the longest request
+
+
+def docker(*args):
+    return subprocess.check_output(["docker", *args], text=True).strip()
+
+
+@contextlib.contextmanager
+def server(arch, volume=None, stop=False, env=(), options=(), image="movkv", command=()):
+    # Without stop the server is killed, as in a crash.
+    name = image + ":" + arch
+    ident = docker("run", "-d", "--init", "--read-only", "--cap-drop=ALL",
+                   "--pull=never", "--platform", "linux/" + arch,
+                   *(["-v", volume + ":/data"] if volume else []),
+                   *(arg for item in env for arg in ("-e", item)), *options,
+                   "-p", "127.0.0.1::6379", name, *command)
+    try:
+        port = int(docker("port", ident, "6379/tcp").rsplit(":", 1)[1])
+        for attempt in range(50):
+            try:
+                with connect(port) as conn:
+                    check(conn, b"+PONG", "PING")
+                break
+            except OSError:
+                if attempt == 49:
+                    raise
+                time.sleep(0.1)
+        yield port
+        if stop:
+            docker("stop", ident)
+            assert docker("inspect", "-f", "{{.State.ExitCode}}", ident) == "0"
+    finally:
+        docker("rm", "-f", ident)
+
+
+@contextlib.contextmanager
+def connect(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+        # Otherwise the end of a large request can wait 40 ms for a delayed ACK.
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        with conn.makefile("rb") as stream:
+            yield conn, stream
+
+
+def frame(*args):
+    items = [v if isinstance(v, bytes) else str(v).encode() for v in args]
+    return b"*%d\r\n" % len(items) + b"".join(
+        b"$%d\r\n" % len(v) + v + b"\r\n" for v in items
+    )
+
+
+def receive(stream):
+    line = stream.readline(9000)
+    if not line.endswith(b"\r\n"):
+        raise ConnectionError(f"Truncated reply: {line[:80]!r}")
+    line = line[:-2]
+    if line == b"$-1":
+        return None
+    if line == b"*-1":  # a nil array, kept apart from nil
+        return line
+    if line.startswith(b"*"):
+        count = int(line[1:])
+        assert 0 <= count <= 16384
+        return [receive(stream) for _ in range(count)]
+    if line.startswith(b"$"):
+        length = int(line[1:])
+        assert 0 <= length <= REQUEST
+        data = stream.read(length + 2)
+        assert len(data) == length + 2 and data[-2:] == b"\r\n"
+        return b"$" + data[:-2]
+    return line
+
+
+def request(client, *args):
+    conn, stream = client
+    conn.sendall(frame(*args))
+    return receive(stream)
+
+
+def check(client, expected, *args):
+    actual = request(client, *args)
+    assert actual == expected, (str(args)[:100], repr(expected)[:100], repr(actual)[:100])
+
+
+def wait_for(read, done):
+    for _ in range(80):
+        value = read()
+        if done(value):
+            return value
+        time.sleep(0.1)
+    raise AssertionError(value)
+
+
+def error(c, *args):
+    result = request(c, *args)
+    assert result and result.startswith(b"-ERR"), (str(args)[:80], result)

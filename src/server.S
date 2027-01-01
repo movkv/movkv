@@ -1,0 +1,451 @@
+// One register convention for both Linux ABIs. A..F are syscall arguments,
+// V is a result, M points to the arena, H to the client, S to a key slot.
+// P and N are scratch across routines unless the caller documents otherwise.
+#if defined(__x86_64__)
+#include "amd64.inc"
+#elif defined(__aarch64__)
+#include "arm64.inc"
+#else
+#error unsupported Linux architecture
+#endif
+
+// Unused pages of this anonymous mapping are allocated on demand.
+.set POLLER, 0
+.set LISTENER, 8
+.set EVENT, 16
+.set ARGC, 48
+.set ARGS, 64                       // 16 pairs of pointer, length
+.set CLIENTS_END, 320
+.set EVENT_NEXT, 336
+.set EVENT_END, 344
+.set DIGITS_END, 384
+.set EVENTS, 448
+.set MSG, 1096                      // struct msghdr, zero except iov and iovlen
+.set VECTORS, MSG+56                // prefix, borrowed payload, CRLF
+// Command scratch, shared by all clients. No command yields mid-reply.
+.set KIND, 1200
+.set SLOTS, 1728
+
+// The mapping starts on a kernel page boundary. Keep each client on its own
+// pages so disconnect can discard the entire slot on 4, 16 and 64 KiB kernels.
+.set PAGE_MAX, 65536
+.set CLIENTS, PAGE_MAX
+.set CLIENT_COUNT, 32
+.set FD, 0
+.set USED, 8
+.set TX_PTR, 16
+.set TX_LEFT, 24
+.set CURSOR, 32
+.set CLOSING, 40
+.set INTEREST, 48                   // events registered with epoll
+.set INPUT, 80
+.set CAPACITY, 69632
+.set OUTPUT, INPUT+CAPACITY
+.set REPLY_MAX, CAPACITY+16
+.set OUTPUT_SIZE, REPLY_MAX+16368    // demand-paged, plus a batch of small replies
+.set STRIDE, (OUTPUT+OUTPUT_SIZE+PAGE_MAX-1)/PAGE_MAX*PAGE_MAX
+.set DIRECT_MIN, 16384              // this reply always ends a batch
+.set MAX_EVENTS, CLIENT_COUNT+3
+// Seconds until the first probe of a silent connection and between probes. After
+// so many without an answer the kernel reports an error and the client is closed.
+.set KEEP_IDLE, 60
+.set KEEP_INTERVAL, 10
+.set KEEP_PROBES, 3
+.set WORK, CLIENTS+CLIENT_COUNT*STRIDE
+.set WORK_SIZE, 2*CAPACITY+4096
+.set TEMP, WORK+WORK_SIZE
+.set ARENA_SIZE, TEMP+WORK_SIZE
+// Values of epoll_event.data that are not a client.
+.set LISTENER_EVENT, 0
+.set SIGNAL_EVENT, 2
+
+// Enforce the layout even when changing the size limits.
+.if EVENTS + EVENT_SIZE * MAX_EVENTS > MSG
+    .error "event buffer overlaps message header"
+.endif
+.if DIRECT_MIN <= OUTPUT_SIZE-REPLY_MAX || VECTORS+48 > KIND
+    .error "direct replies must flush immediately and fit in the arena header"
+.endif
+.if REPLY_MAX > OUTPUT_SIZE
+    .error "output buffer cannot fit a bulk reply"
+.endif
+
+.include "elf.inc"
+    num A, 0
+    num B, ARENA_SIZE
+    num C, 3                        // PROT_READ | PROT_WRITE
+    num D, 34                       // MAP_PRIVATE | MAP_ANONYMOUS
+    num E, -1
+    num F, 0
+    sc NR_mmap
+    cmpi V, 0
+    jl fatal
+    reg M, V
+    reg A, M                        // a huge page would back a few keys with 2 MiB
+    num B, ARENA_SIZE
+    num C, 15                       // MADV_NOHUGEPAGE
+    sc NR_madvise
+    offset V, M, VECTORS
+    store V, M, MSG+16
+    num V, 3
+    store V, M, MSG+24
+    address V, bulk_end
+    store V, M, VECTORS+32
+    num V, 2
+    store V, M, VECTORS+40
+    offset P, M, CLIENTS+CLIENT_COUNT*STRIDE
+    store P, M, CLIENTS_END
+
+    num A, 2                        // socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0)
+    num B, 2049
+    num C, 0
+    sc NR_socket
+    cmpi V, 0
+    jl fatal
+    store V, M, LISTENER
+    address P, listener_options
+set_option:
+    load A, M, LISTENER
+    read8 B, P
+    read8 C, P, 1
+    read8 V, P, 2
+    store V, M, EVENT
+    offset D, M, EVENT
+    num E, 4
+    sc NR_setsockopt
+    cmpi V, 0
+    jl fatal
+    plus P, 3
+    read8 V, P
+    if_nonzero V, set_option
+    load A, M, LISTENER
+    address B, listen_addr
+    num C, 16
+    sc NR_bind
+    cmpi V, 0
+    jl no_port
+    load A, M, LISTENER
+    num B, 64
+    sc NR_listen
+    cmpi V, 0
+    jl no_port
+    num A, 0
+    sc NR_epoll_create1
+    cmpi V, 0
+    jl fatal
+    store V, M, POLLER
+    num H, LISTENER_EVENT
+    load C, M, LISTENER
+    num B, 1                        // EPOLL_CTL_ADD
+    num V, 1                        // EPOLLIN
+    dispatch watch
+    cmpi V, 0
+    jl fatal
+
+    // Receive SIGINT and SIGTERM as events. PID 1 would ignore them otherwise.
+    num V, 0x4002
+    store V, M, EVENT
+    num A, 0                        // SIG_BLOCK
+    offset B, M, EVENT
+    num C, 0
+    num D, 8
+    sc NR_rt_sigprocmask
+    num A, -1
+    num C, 8
+    num D, 0
+    sc NR_signalfd4
+    cmpi V, 0
+    jl fatal
+    reg C, V
+    num B, 1                        // EPOLL_CTL_ADD
+    num V, 1                        // EPOLLIN
+    num H, SIGNAL_EVENT
+    dispatch watch
+    cmpi V, 0
+    jl fatal
+    address B, str_ready
+    dispatch complain
+
+// Level-triggered events arrive in batches. A client appears at most once per
+// batch and only its own event closes it, so no entry outlives its client.
+// Never keep pointers into a second client's buffers across events.
+poll:
+    num D, -1
+    load A, M, POLLER
+    offset B, M, EVENTS
+    num C, MAX_EVENTS
+    num E, 0
+    num F, 8
+    sc NR_epoll_pwait
+    cmpi V, -4                      // EINTR
+    je poll
+    cmpi V, 0
+    jl fatal
+    je poll
+    offset P, M, EVENTS
+    scale V, EVENT_SIZE
+    sum V, P
+    store V, M, EVENT_END
+    jmp take_event
+wait_event:
+    load P, M, EVENT_NEXT
+    load V, M, EVENT_END
+    cmpr P, V
+    jae poll
+take_event:
+    load H, P, EVENT_DATA
+    plus P, EVENT_SIZE
+    store P, M, EVENT_NEXT
+    cmpi H, SIGNAL_EVENT
+    je shutdown
+    jb new_client
+    load V, H, TX_LEFT
+    if_nonzero V, send_pending
+
+    load A, H, FD
+    offset B, H, INPUT
+    load N, H, USED
+    sum B, N
+    num C, CAPACITY
+    diff C, N
+    sc NR_read
+    cmpi V, -11                     // EAGAIN
+    je wait_event
+    cmpi V, -4
+    je wait_event
+    cmpi V, 0
+    jle disconnect
+    sum N, V
+    store N, H, USED
+
+// Run every complete frame before sending, so a pipeline shares one packet.
+next_frame:
+    load V, H, TX_LEFT
+    cmpi V, OUTPUT_SIZE-REPLY_MAX
+    ja flush
+    load P, H, CURSOR
+    load N, H, USED
+    cmpr P, N
+    je need_input
+    offset A, H, INPUT
+    reg B, A
+    sum A, P
+    sum B, N
+    dispatch parse_frame             // V = next byte, 0 = incomplete, -1 = error
+    cmpi V, 0
+    jl protocol_error
+    je need_input
+    diff V, H
+    minus V, INPUT
+    store V, H, CURSOR
+    dispatch execute
+    load V, H, CLOSING
+    if_zero V, next_frame
+    jmp flush
+
+need_input:
+    load V, H, TX_LEFT
+    if_nonzero V, flush
+    // Compact the incomplete frame only once per read, even for a pipeline.
+    load P, H, CURSOR
+    load N, H, USED
+    diff N, P
+    cmpi N, CAPACITY
+    jae protocol_error
+    if_zero P, read_again
+    offset A, H, INPUT
+    reg B, A
+    sum B, P
+    reg C, N
+    copy
+    num V, 0
+    store V, H, CURSOR
+    store N, H, USED
+read_again:
+    num V, 1                        // EPOLLIN
+    jmp change_interest
+
+protocol_error:
+    num V, 1
+    store V, H, CLOSING
+    dispatch reply_protocol
+flush:
+    offset V, H, OUTPUT
+    store V, H, TX_PTR
+    load N, M, VECTORS+24
+    if_nonzero N, send_vectors
+send_pending:
+    load A, H, FD
+    load B, H, TX_PTR
+    load C, H, TX_LEFT
+    num D, 16384                    // MSG_NOSIGNAL
+    num E, 0
+    num F, 0
+    sc NR_sendto
+    cmpi V, -4
+    je send_pending
+    cmpi V, -11
+    je blocked
+    cmpi V, 0
+    jle disconnect
+    sum B, V
+    diff C, V
+    store B, H, TX_PTR
+    store C, H, TX_LEFT
+    if_nonzero C, send_pending
+    load V, H, CLOSING
+    if_nonzero V, disconnect
+    jmp next_frame
+
+// Borrowed bytes are only valid until the next command. A short send must
+// materialize the reply before any other client can mutate or move its data.
+send_vectors:
+    load A, H, FD
+    offset B, M, MSG
+    num C, 16384                    // MSG_NOSIGNAL
+    sc NR_sendmsg
+    cmpi V, -4
+    je send_vectors
+    num D, 0
+    store D, M, VECTORS+24
+    load C, H, TX_LEFT
+    cmpr V, C
+    jne short_vector
+    store D, H, TX_LEFT
+    jmp next_frame
+short_vector:
+    cmpi V, -11                     // EAGAIN
+    je copy_pending
+    cmpi V, 0
+    jle disconnect
+    reg D, V
+copy_pending:
+    load A, H, TX_PTR
+    reg B, A
+    sum B, D
+    store B, H, TX_PTR
+    diff C, D
+    store C, H, TX_LEFT
+    load V, M, VECTORS+8
+    sum A, V
+    load B, M, VECTORS+16
+    reg C, N
+    copy
+    crlf A
+    jmp blocked
+
+blocked:
+    num V, 4                        // EPOLLOUT
+change_interest:
+    load C, H, INTEREST
+    cmpr V, C
+    je wait_event
+    store V, H, INTEREST
+    num B, 3                        // EPOLL_CTL_MOD
+    load C, H, FD
+    dispatch watch
+    cmpi V, 0
+    jl disconnect
+    jmp wait_event
+
+new_client:
+    load A, M, LISTENER
+    num B, 0
+    num C, 0
+    num D, 2048                     // SOCK_NONBLOCK
+    sc NR_accept4
+    cmpi V, 0
+    jl wait_event
+    reg C, V
+    offset H, M, CLIENTS
+    load N, M, CLIENTS_END
+find_client:
+    load V, H, FD
+    if_zero V, register_client
+    plus H, STRIDE
+    cmpr H, N
+    jb find_client
+    reg A, C
+    jmp close_fd
+register_client:
+    store C, H, FD
+    store V, H, USED
+    store V, H, TX_LEFT
+    store V, H, CURSOR
+    store V, H, CLOSING
+    num B, 1
+    num V, 1
+    store V, H, INTEREST
+    dispatch watch
+    cmpi V, 0
+    jge wait_event
+disconnect:
+    load C, H, FD
+    num B, 2                        // EPOLL_CTL_DEL
+    dispatch watch
+    load A, H, FD
+    num B, 2                        // SHUT_RDWR
+    sc NR_shutdown
+    load S, H, FD
+    num V, 0
+    store V, H, FD                  // free the slot even if madvise fails
+    reg A, H
+    num B, STRIDE
+    num C, 4                        // MADV_DONTNEED: drop request and reply pages
+    sc NR_madvise
+    reg A, S
+close_fd:
+    sc NR_close
+    jmp wait_event
+
+watch:
+    store V, M, EVENT
+    store H, M, EVENT+EVENT_DATA
+    load A, M, POLLER
+    offset D, M, EVENT
+    sc NR_epoll_ctl
+    ret
+no_port:
+    address B, str_no_port
+    jmp die
+shutdown:
+exit_ok:
+    num A, 0
+    sc NR_exit
+
+die:
+    dispatch complain
+    jmp fatal
+// Print the literal at B on standard error.
+complain:
+    read8 C, B
+    plus B, 1
+    num A, 2
+    sc NR_write
+    ret
+
+fatal:
+    num A, 1
+    sc NR_exit
+
+    copy_routine
+#include "strings.inc"
+#include "resp.inc"
+#include "commands.inc"
+#if defined(__aarch64__)
+    .ltorg                          // include command literals in the ELF segment
+#endif
+// The level, number and value of each option. Accepted sockets inherit them.
+listener_options:
+    .byte 1, 2, 1                   // SO_REUSEADDR, as connections of the previous
+                                    // server can hold the port for a minute
+    .byte 1, 9, 1                   // SO_KEEPALIVE
+    .byte 6, 1, 1                   // TCP_NODELAY
+    .byte 6, 4, KEEP_IDLE           // TCP_KEEPIDLE
+    .byte 6, 5, KEEP_INTERVAL       // TCP_KEEPINTVL
+    .byte 6, 6, KEEP_PROBES         // TCP_KEEPCNT
+    .byte 0
+listen_addr:
+    .byte 2, 0, 0x18, 0xeb         // 0.0.0.0:6379
+    .zero 12
+end:
