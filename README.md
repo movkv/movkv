@@ -20,9 +20,20 @@ Only the commands below are available. MovKV has no transactions, Lua scripts, P
 | `GET key` | The value, or nil. |
 | `GETDEL key` | The value, or nil. Deletes the key. |
 | `GETEX key [EX seconds \| PX milliseconds]` | The value, or nil. Sets a new expiration, if given. |
+| `HDEL key field [field ...]` | The number of fields deleted. Deleting the last field deletes the key. |
+| `HEXISTS key field` | 1 if the field exists, otherwise 0. |
+| `HGET key field` | The field value, or nil if the field or key is missing. |
+| `HGETALL key` | All fields, each name followed by its value, or an empty array. |
+| `HINCRBY key field amount` | Adds a 64-bit integer to the field and returns the result. A missing field starts at 0. |
+| `HKEYS key` | All field names, or an empty array. |
+| `HLEN key` | The number of fields, or 0 if the key is missing. |
+| `HMGET key field [field ...]` | Values in request order, with nil for missing fields. |
+| `HSET key field value [field value ...]` | The number of new fields. Existing fields are updated. |
+| `HSETNX key field value` | 1 if the field was created, or 0 if it already exists. |
+| `HVALS key` | All field values, or an empty array. |
 | `INCR key` | Adds 1 to a 64-bit integer and returns the result. A missing key starts at 0. |
 | `INCRBY key amount` | Adds a 64-bit integer and returns the result. A missing key starts at 0. |
-| `MGET key [key ...]` | Strings in request order, with nil for missing keys. |
+| `MGET key [key ...]` | Strings in request order, with nil for missing keys and non-string values. |
 | `MSET key value [key value ...]` | `OK`. Stores all the values or none. The keys do not expire. |
 | `PERSIST key` | 1 if an expiration was removed, otherwise 0. |
 | `PEXPIRE key milliseconds` | Like `EXPIRE`, in milliseconds. |
@@ -34,7 +45,27 @@ Only the commands below are available. MovKV has no transactions, Lua scripts, P
 | `SET key value [NX \| XX] [EX seconds \| PX milliseconds \| KEEPTTL]` | `OK`. `NX` only creates a key and `XX` only replaces one, otherwise the reply is nil. Without `EX`, `PX` or `KEEPTTL`, the key does not expire. |
 | `STRLEN key` | The length of the value in bytes, or 0 if the key is missing. |
 | `TTL key` | The remaining seconds, -1 without expiration, -2 if the key is missing. |
-| `TYPE key` | `string`, or `none` if the key is missing. |
+| `TYPE key` | `string`, `hash`, `zset`, or `none` if the key is missing. |
+| `ZADD key [NX \| XX] [GT \| LT] [CH] [INCR] score member [score member ...]` | Counts new members. `CH` also counts score changes. `INCR` takes one pair and returns the new score or nil if a condition fails. |
+| `ZCARD key` | The number of members, or 0 if the key is missing. |
+| `ZCOUNT key min max` | The number of members in the score range. Prefix a bound with `(` to exclude it. |
+| `ZINCRBY key amount member` | Adds to the member's score and returns it. A missing member starts at 0. |
+| `ZPOPMAX key [count]` | Removes members with the highest scores and returns each with its score. |
+| `ZPOPMIN key [count]` | Removes members with the lowest scores and returns each with its score. |
+| `ZRANGE key start stop [BYSCORE \| BYLEX] [REV] [LIMIT offset count] [WITHSCORES]` | Members in the requested range, or an empty array. `LIMIT` requires `BYSCORE` or `BYLEX`. `BYLEX` cannot be combined with `WITHSCORES`. |
+| `ZRANK key member` | The position by ascending score, starting at 0, or nil if the member or key is missing. |
+| `ZREM key member [member ...]` | The number of members removed. Removing the last member deletes the key. |
+| `ZREMRANGEBYRANK key start stop` | The number of members removed. Ranks work as in `ZRANGE`. |
+| `ZREMRANGEBYSCORE key min max` | The number of members removed. Bounds work as in `ZCOUNT`. |
+| `ZREVRANGE key start stop [WITHSCORES]` | Members by descending rank, starting with the highest score. |
+| `ZREVRANK key member` | The position by descending score, starting at 0, or nil if the member or key is missing. |
+| `ZSCORE key member` | The score, or nil if the member or key is missing. |
+
+### Sorted sets
+
+MovKV accepts signed decimal scores, scientific notation with exponents from −324 to 324, and `±inf`. It uses decimal arithmetic and returns normalized decimal text. Redis uses binary64, so precision, rounding and formatting can differ.
+
+RESP2 encodes scores as bulk strings. For `WITHSCORES` and for `ZPOPMIN` or `ZPOPMAX` with a count, replies alternate members and scores in a flat array. Without a count, both pop commands return `[member, score]` or `[]`.
 
 ### Examples
 
@@ -42,13 +73,21 @@ Only the commands below are available. MovKV has no transactions, Lua scripts, P
 # Update a session without extending its lifetime.
 redis-cli SET session active EX 60
 redis-cli SET session updated XX KEEPTTL
+
+# Read two fields from a profile.
+redis-cli HSET profile name Ada city Kyiv
+redis-cli HMGET profile name city
+
+# Show the top ten players with their scores.
+redis-cli ZADD leaderboard 10 Ada 12.5 Grace
+redis-cli ZREVRANGE leaderboard 0 9 WITHSCORES
 ```
 
 ## Limits
 
 | | Maximum |
 | --- | ---: |
-| One string | **64 KiB** |
+| One string or packed collection | **64 KiB** |
 | One key | 256 bytes |
 | Live records including headers and alignment | **256 MiB** |
 | Number of keys | 65,536 |
@@ -63,9 +102,17 @@ redis-cli SET session updated XX KEEPTTL
 
 A refused write leaves the old value in place. Commands that update multiple entries apply all their changes together.
 
+Each collection occupies one key. The **64 KiB limit** covers its contents and 16 bytes per entry.
+
+- **Hashes** store the field name and value.
+- **Sorted sets** store each member and the decimal text of its score.
+
 The **16-argument limit** includes the command name, keys and options.
 
 - `DEL`, `EXISTS` and `MGET` accept up to **15 keys**.
+- `HSET`, `MSET` and plain `ZADD` accept up to **7 pairs**.
+
+Expiration applies to the whole key. Collection updates keep the existing TTL. `MSET` and `SET` replace any type and clear its TTL, unless `SET` has `EX`, `PX` or `KEEPTTL`.
 
 The limits are fixed when the image is built.
 
@@ -75,6 +122,7 @@ The limits are fixed when the image is built.
 - **No linker.** `elf.inc` contains a handwritten ELF header. Clang assembles the source and `llvm-objcopy` extracts the finished executable.
 - **One event loop.** A single thread serves all clients through `epoll`.
 - **One block of memory.** The server reserves its address space once at startup. The kernel adds pages as they are used. MovKV returns unused heap pages when the store shrinks and releases each client's buffer pages on disconnect. This works with pages of 4, 16 and 64 KiB.
+- **Packed collections.** Each collection fits in a single record. Lookups and updates scan its entries.
 - **Expiration.** MovKV tracks the earliest possible expiration. When a write needs space, it skips the scan for expired keys until that time.
 - **Compaction.** When unused record space exceeds half the live data plus 32 KiB, MovKV starts moving live records together. It scans about 256 KiB at a time, finishing the current record before checking for ready clients. A write that reaches the end of the heap can wait for compaction to finish.
 - **A fast clock.** The time comes from the kernel's vDSO, without a system call. If the vDSO is missing, the server falls back to `clock_gettime`.

@@ -283,6 +283,17 @@ reclaim:
     command get, get_value
     command getdel, get_delete
     command getex, get_expire
+    command hdel, hash_delete
+    command hexists, hash_exists
+    command hget, hash_get
+    command hgetall, hash_get_all
+    command hincrby, hash_increment
+    command hkeys, hash_keys
+    command hlen, hash_length
+    command hmget, hash_multi_get
+    command hset, hash_set
+    command hsetnx, hash_set_new
+    command hvals, hash_values
     command incr, increment
     command incrby, increment_by
     command mget, multi_get
@@ -298,6 +309,20 @@ reclaim:
     command strlen, string_length
     command ttl, ttl
     command type, key_type
+    command zadd, z_add
+    command zcard, z_card
+    command zcount, z_count
+    command zincrby, z_increment
+    command zpopmax, z_pop_max
+    command zpopmin, z_pop_min
+    command zrange, z_range
+    command zrank, z_rank
+    command zrem, z_remove
+    command zremrangebyrank, z_remove_ranks
+    command zremrangebyscore, z_remove_scores
+    command zrevrange, z_reverse
+    command zrevrank, z_reverse_rank
+    command zscore, z_score
 .endm
 
 execute:
@@ -317,7 +342,7 @@ longer_command:
     commands 4
     jmp reply_unknown
 long_command:
-    .irp length, 5,6,7
+    .irp length, 5,6,7,8,9,15,16
         cmpi C, \length
         jne 9f
         .if \length <= 8
@@ -532,7 +557,13 @@ key_type:
     invoke first_key
     address B, str_none
     if_zero V, reply_literal
+    slot_kind V
     address B, str_string
+    cmpi V, HASH
+    jb reply_literal
+    address B, str_hash
+    je reply_literal
+    address B, str_zset
     jmp reply_literal
 
 // Convert a positive duration V into a monotonic deadline. N is 1000

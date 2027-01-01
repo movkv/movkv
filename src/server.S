@@ -36,12 +36,34 @@
 .set VECTORS, MSG+56                // prefix, borrowed payload, CRLF
 // Command scratch, shared by all clients. No command yields mid-reply.
 .set KIND, 1200
+.set FIELD, 1208
+.set FIELD_LEN, 1216
+.set PAYLOAD, 1224
+.set PAYLOAD_LEN, 1232
+.set RANK, 1240
+.set NEGATIVE, 1248
 .set ARG_POS, 1256
 .set ARG_END, 1264
+.set ITEM_END, 1272
+.set MODIFIED, 1280
 .set REMOVING, 1288
+.set RANGE_START, 1296
+.set RANGE_STOP, 1304
+.set REVERSED, 1312
+.set SCORES, 1320                   // 0 = names, 1 = with scores or values, 2 = values
 .set BULK_PTR, 1328
 .set BULK_LEN, 1336
 .set CONDITION, 1344               // 1 = NX, 2 = XX
+.set DIRECTION, 1352               // 1 = GT, 2 = LT
+.set COUNT_UPDATES, 1360
+.set EDITED, 1368
+.set INCREMENTING, 1376
+.set RANGE_MODE, 1384              // 0 = rank, 1 = score, 2 = lex
+.set OFFSET, 1392
+.set TAKE, 1400
+.set LOWER, 1408                   // two bounds, each rank, text, length, exclusive
+.set UPPER, LOWER+32
+.set ARG_SAVED, 1472
 .set GLOB, 1480                     // pattern, 0 to match every key
 .set GLOB_LEN, 1488
 .set SCAN_COUNT, 1496
@@ -52,6 +74,9 @@
 .set DB, 1536                       // database of the command, in place for TAG
 .set KEEP_TTL, 1560
 .set NEW_KEYS, 1568                 // slots that MSET needs
+.set AMOUNT, 1576
+.set ITEMS, 1584                    // first entry of the collection, up to ITEM_END
+.set ACTION, 1592                   // range: 0 = list, 1 = pop, 2 = count, 3 = remove
 .set SLOTS, 1728
 .set KEY_COUNT, 65536
 .set KEY_MAX, 256
@@ -63,6 +88,9 @@
 .set DB_MASK, (DB_COUNT-1)<<DB_SHIFT
 .set KEY_MASK, (1<<DB_SHIFT)-1
 .set VAL_LEN, 8                     // low 24 bits length, high byte type
+.set HASH, 1
+.set ZSET, 2
+.set PAIR, 16                       // name length, payload length, score rank
 .set NEXT, 12                       // 32-bit arena offset, 0 ends a chain
 .set EXPIRY, 16                     // absolute monotonic ms, zero for persistent
 .set DATA, 24                       // key bytes in the heap, then the value
@@ -101,10 +129,13 @@
 // Start a pass at 50% slack. Leave extra space for new writes during the pass.
 .set HEAP_SIZE, MEMORY_MAX/2*3+4194304
 .set SCAN_BYTES, 262144
+// Stage an entire multi-field write before replacing a live value. Ranges
+// reuse WORK for a transient index of entry addresses.
 .set WORK, HEAP+HEAP_SIZE
 .set WORK_SIZE, 2*CAPACITY+4096
 .set TEMP, WORK+WORK_SIZE
-.set ARENA_SIZE, TEMP+WORK_SIZE
+.set DECIMAL, TEMP+WORK_SIZE+512
+.set ARENA_SIZE, DECIMAL+CAPACITY+512
 // Values of epoll_event.data that are not a client.
 .set LISTENER_EVENT, 0
 .set SIGNAL_EVENT, 2
@@ -515,6 +546,8 @@ fatal:
 #include "heap.inc"
 #include "commands.inc"
 #include "collections.inc"
+#include "scores.inc"
+#include "ranges.inc"
 #include "scan.inc"
 #if defined(__aarch64__)
     .ltorg                          // include command literals in the ELF segment
