@@ -12,11 +12,14 @@ from results import run
 def fast(arch):
     with server(arch) as port:
         commands.basic(port)
+        protocol.handshake(port)
         protocol.transport(port)
 
 
 def test_commands(arch):
     with server(arch) as port:
+        commands.scanning(port)
+        commands.databases(port)
         commands.basic(port)
         commands.edges(port)
         commands.expiration(port)
@@ -24,7 +27,9 @@ def test_commands(arch):
 
 def test_protocol(arch):
     with server(arch) as port:
+        protocol.handshake(port)
         protocol.transport(port)
+        protocol.slow_reader(port)
         protocol.batching(port)
     protocol.restarts(arch)
 
@@ -32,6 +37,8 @@ def test_protocol(arch):
 def test_heap(arch):
     with server(arch) as port:
         heap.compaction(port)
+        heap.churn(port)
+        heap.capacity(port)
 
 
 SUITES = {

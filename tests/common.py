@@ -101,6 +101,17 @@ def wait_for(read, done):
     raise AssertionError(value)
 
 
+def scan(c, *options):
+    # A full pass. Every page must be [cursor, keys].
+    keys, cursor = [], b"0"
+    while True:
+        cursor, page = request(c, "SCAN", cursor, *options)
+        cursor = cursor[1:]
+        keys += [k[1:] for k in page]
+        if cursor == b"0":
+            return keys
+
+
 def error(c, *args):
     result = request(c, *args)
     assert result and result.startswith(b"-ERR"), (str(args)[:80], result)

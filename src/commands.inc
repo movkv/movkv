@@ -30,7 +30,7 @@ clock_ms:
 
 // Lookup A (key), B (length). V = 1 for a match in S, 0 for a miss.
 // F points to the link that holds S, or where a missing key belongs.
-// E is the key's tag. The hash in it is FNV-1a.
+// E is the key's tag in the current database. The hash in it is FNV-1a.
 // P and N survive a lookup so DEL can process multiple keys.
 first_key:
     load_pair A, B, M, ARGS+16
@@ -45,6 +45,8 @@ lookup:
     lshift E, 16
     sum E, B
     plus E, 1
+    load C, M, DB
+    sum E, C
     reg F, E
     rshift F, 22                    // bucket from hash bits 8 to 23, scaled by 4
     mask F, BUCKET_COUNT*4-4
@@ -270,6 +272,9 @@ reclaim:
 .endm
 .macro commands length
     .set command_bits, 8*\length
+    command client, client
+    command config, config
+    command dbsize, db_size
     command decr, decrement
     command decrby, decrement_by
     command del, delete_keys
@@ -287,6 +292,8 @@ reclaim:
     command ping, ping
     command pttl, pttl
     command quit, quit
+    command scan, scan
+    command select, select
     command set, set_value
     command strlen, string_length
     command ttl, ttl
@@ -294,6 +301,8 @@ reclaim:
 .endm
 
 execute:
+    load V, H, CLIENT_DB
+    store V, M, DB
     load_pair A, C, M, ARGS
     lower_word A                    // even an empty name is followed by CRLF and buffer space
     cmpi C, 3
@@ -324,6 +333,9 @@ long_command:
 // Clients choose these bytes: cut long names and mask anything that could
 // forge a line or control a terminal.
 .set LOG_NAME_MAX, 32
+unknown_subcommand:
+    num F, 2                        // words to log
+    jmp log_unknown
 reply_unknown:
     num F, 1
 log_unknown:
@@ -385,6 +397,82 @@ quit:
     num V, 1
     store V, H, CLOSING
     jmp reply_ok
+
+select:
+    arity 2
+    load_pair A, B, M, ARGS+16
+    invoke integer
+    if_nonzero C, reply_integer_error
+    cmpi V, DB_COUNT
+    jae reply_integer_error
+    lshift V, DB_SHIFT
+    store V, H, CLIENT_DB
+    jmp reply_ok
+
+// Libraries introduce themselves on connect. Nothing here lists clients, so
+// accept the details and drop them.
+client:
+    load V, M, ARGC
+    cmpi V, 2
+    jl reply_arity
+    load_pair A, C, M, ARGS+16
+    cmpi C, 7
+    jne unknown_subcommand
+    lower_name A, 7
+    name_is setinfo
+    je client_info
+    name_is setname
+    jne unknown_subcommand
+    arity 3
+    jmp reply_ok
+client_info:
+    arity 4
+    jmp reply_ok
+
+// CONFIG GET knows one parameter, by its name or as part of "*".
+config:
+    load N, M, ARGC
+    cmpi N, 2
+    jl reply_arity
+    load_pair A, C, M, ARGS+16
+    cmpi C, 3
+    jne unknown_subcommand
+    lower_word A
+    mask V, 0xffffff
+    word_is get
+    jne unknown_subcommand
+    minus N, 2
+    if_zero N, reply_arity
+    offset P, M, ARGS+16
+config_parameter:
+    plus P, 16
+    load_pair A, C, P, 0
+    cmpi C, 1
+    jne config_name
+    read8 V, A
+    cmpi V, 42                      // '*'
+    je config_databases
+config_name:
+    cmpi C, 9
+    jne config_next
+    lower_word A
+    word_is data
+    jne config_next
+    plus A, 4
+    lower_word A
+    word_is base
+    jne config_next
+    plus A, 1
+    lower_word A
+    word_is ases
+    je config_databases
+config_next:
+    minus N, 1
+    if_nonzero N, config_parameter
+    jmp reply_empty
+config_databases:
+    address B, str_databases
+    jmp reply_literal
 
 // Look up the first argument. Jump to missing with V = 0 if there is no such key
 // and reply with an error if it is not a string.

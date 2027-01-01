@@ -3,7 +3,36 @@ import contextlib
 import subprocess
 import time
 
-from common import TEST_IMAGE, LARGEST, REQUEST, check, connect, docker, frame, receive, wait_for
+from common import (TEST_IMAGE, LARGEST, REQUEST, check, connect, docker, frame, receive, request,
+                    wait_for)
+
+
+def handshake(port):
+    # What client libraries and database tools send when they connect.
+    arity, unknown = b"-ERR wrong number of arguments", b"-ERR unknown command"
+    databases = [b"$databases", b"$16"]
+    with connect(port) as c:
+        for reply, *args in [
+                (b"+OK", "CLIENT", "SETNAME", "app"),
+                (b"+OK", "client", "setinfo", "LIB-NAME", "jedis"),
+                (b"+OK", "Client", "SetInfo", "lib-ver", "1.0"),
+                (arity, "CLIENT"), (arity, "CLIENT", "SETNAME"),
+                (arity, "CLIENT", "SETNAME", "a", "b"),
+                (arity, "CLIENT", "SETINFO", "LIB-NAME"),
+                (unknown, "CLIENT", "KILL", "x"), (unknown, "CLIENT", "SETNAMX", "x"),
+                (unknown, "CLIENT", "SETINFX", "a", "b"), (unknown, "CLIENX", "SETNAME", "x"),
+                (databases, "CONFIG", "GET", "databases"),
+                (databases, "config", "get", "DataBases"),
+                (databases, "CONFIG", "GET", "*"),
+                (databases, "CONFIG", "GET", "save", "databases"),
+                ([], "CONFIG", "GET", "save"), ([], "CONFIG", "GET", ""),
+                ([], "CONFIG", "GET", "x"), ([], "CONFIG", "GET", "databasex"),
+                ([], "CONFIG", "GET", "dataXases"), ([], "CONFIG", "GET", "a", "b"),
+                (arity, "CONFIG"), (arity, "CONFIG", "GET"),
+                (unknown, "CONFIG", "SET", "databases", "2"),
+                (unknown, "CONFIG", "GEX", "databases"), (unknown, "CONFIX", "GET", "*")]:
+            check(c, reply, *args)
+        check(c, b"+PONG", "PING")
 
 
 def transport(port):
@@ -70,6 +99,59 @@ def transport(port):
             assert c[1].read(1) == b""
     with connect(port) as c:
         check(c, b"+PONG", "PING")
+
+
+def slow_reader(port):
+    # Queue several MiB of replies before reading any. The second connection
+    # must stay usable, and queued replies keep their own per-client state.
+    with connect(port) as slow, connect(port) as other:
+        value = bytes(range(256)) * 16
+        check(slow, b"+OK", "SET", "blob", value)
+        slow[0].sendall(frame("GET", "blob") * 1536)
+        time.sleep(0.05)
+        check(other, b"+PONG", "PING")
+        for _ in range(1536):
+            assert receive(slow[1]) == b"$" + value
+        check(slow, b":1", "DEL", "blob")
+
+    # Force backpressure on sendmsg, then overwrite the borrowed bytes from
+    # a second client. Each response must contain one complete generation.
+    with connect(port) as slow, connect(port) as other:
+        old, new = LARGEST, LARGEST[::-1]
+        check(other, b"+OK", "SET", "blob", old)
+        slow[0].sendall((frame("PING") + frame("GET", "blob")) * 192)
+        assert receive(slow[1]) == b"+PONG"
+        time.sleep(0.05)
+        check(other, b"+OK", "SET", "blob", new)
+        updated = False
+        for i in range(192):
+            if i:
+                assert receive(slow[1]) == b"+PONG"
+            reply = receive(slow[1])
+            if reply == b"$" + new:
+                updated = True
+            else:
+                assert not updated and reply == b"$" + old
+        check(slow, b"$" + new, "GET", "blob")
+        check(other, b":1", "DEL", "blob")
+
+    # GETDEL lends the bytes of a record that is already dead. Reuse that memory
+    # while the replies wait.
+    with connect(port) as slow, connect(port) as other:
+        values, size = [bytes([i]) * 65536 for i in range(96)], request(other, "DBSIZE")
+        for i, value in enumerate(values):
+            check(other, b"+OK", "SET", "blob%d" % i, value)
+        slow[0].sendall(b"".join(frame("GETDEL", "blob%d" % i) for i in range(96)))
+        assert receive(slow[1]) == b"$" + values[0]
+        time.sleep(0.05)
+        for i in range(200):
+            check(other, b"+OK", "SET", "new%d" % (i % 20), LARGEST[:65536 - i * 16])
+        for value in values[1:]:
+            assert receive(slow[1]) == b"$" + value
+        check(other, b":0", "EXISTS", *("blob%d" % i for i in range(0, 96, 7)))
+        for i in range(20):
+            check(other, b":1", "DEL", "new%d" % i)
+        check(other, size, "DBSIZE")
 
 
 def batching(port):

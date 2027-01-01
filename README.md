@@ -8,6 +8,10 @@ Only the commands below are available. MovKV has no transactions, Lua scripts, P
 
 | Command | Result |
 | --- | --- |
+| `CLIENT SETINFO attribute value` | `OK`. MovKV accepts library details without storing them. |
+| `CLIENT SETNAME name` | `OK`. MovKV accepts the name without storing it. |
+| `CONFIG GET parameter [parameter ...]` | Only `databases` is available. Its value is 16. The pattern `*` also matches it. |
+| `DBSIZE` | The number of keys in the selected database. |
 | `DECR key` | Subtracts 1 from a 64-bit integer and returns the result. A missing key starts at 0. |
 | `DECRBY key amount` | Subtracts a 64-bit integer and returns the result. A missing key starts at 0. |
 | `DEL key [key ...]` | The number of keys deleted. |
@@ -25,6 +29,8 @@ Only the commands below are available. MovKV has no transactions, Lua scripts, P
 | `PING [message]` | `PONG`, or the message. |
 | `PTTL key` | The remaining milliseconds, -1 without expiration, -2 if the key is missing. |
 | `QUIT` | `OK`, then closes the connection. |
+| `SCAN cursor [MATCH pattern] [COUNT count] [TYPE type]` | The next cursor and some of the keys in the selected database. Start with cursor 0 and stop when it comes back. `COUNT` is the number of slots to check, 10 by default and 1,024 at most. Patterns work as in Redis and can have up to 1,024 bytes. |
+| `SELECT index` | Switches this connection to a database from 0 to 15. New connections start in 0. |
 | `SET key value [NX \| XX] [EX seconds \| PX milliseconds \| KEEPTTL]` | `OK`. `NX` only creates a key and `XX` only replaces one, otherwise the reply is nil. Without `EX`, `PX` or `KEEPTTL`, the key does not expire. |
 | `STRLEN key` | The length of the value in bytes, or 0 if the key is missing. |
 | `TTL key` | The remaining seconds, -1 without expiration, -2 if the key is missing. |
@@ -46,6 +52,7 @@ redis-cli SET session updated XX KEEPTTL
 | One key | 256 bytes |
 | Live records including headers and alignment | **256 MiB** |
 | Number of keys | 65,536 |
+| Databases | 16, sharing the limits on keys and data |
 | Connections | 32 |
 | One request | 68 KiB and 16 arguments including the command |
 
