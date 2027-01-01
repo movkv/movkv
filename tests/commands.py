@@ -32,7 +32,7 @@ def names(port):
     # Every command in mixed case, then every name that is one letter off.
     arity, unknown = b"-ERR wrong number of arguments", b"-ERR unknown command"
     commands = """AUTH CLIENT CONFIG DBSIZE DECR DECRBY DEL EXISTS EXPIRE GET GETDEL GETEX HDEL
-        HEXISTS HGET HGETALL HINCRBY HKEYS HLEN HMGET HSET HSETNX HVALS INCR INCRBY INFO
+        HELLO HEXISTS HGET HGETALL HINCRBY HKEYS HLEN HMGET HSET HSETNX HVALS INCR INCRBY INFO
         LLEN LPOP LPUSH LRANGE LTRIM MEMORY MGET MSET PERSIST PEXPIRE PING PTTL QUIT RPOP RPUSH
         SADD SCAN SCARD SELECT SET SISMEMBER SMEMBERS SPOP SREM STRLEN TTL TYPE ZADD ZCARD ZCOUNT
         ZINCRBY ZPOPMAX ZPOPMIN ZRANGE ZRANK ZREM ZREMRANGEBYRANK ZREMRANGEBYSCORE ZREVRANGE
@@ -40,7 +40,7 @@ def names(port):
     near = ["ZREMRANGGEBYRANK", "ZREMRANGEBYRANKX", "ZREMRANEBYSCORE", "ZREMRANGEBYLEX"]
     with connect(port) as c:
         for name in commands:
-            if name != "INFO":  # accepts any number of sections
+            if name not in ("HELLO", "INFO"):  # both accept zero arguments
                 extra = ("a", "1") if name in ("DBSIZE", "PING", "QUIT", "ZADD") else ()
                 check(c, arity, name, *extra)
                 check(c, arity, name.swapcase(), *extra)

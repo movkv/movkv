@@ -1,4 +1,4 @@
-"""Docker fixtures, RESP2 client and assertions shared by the test suites."""
+"""Docker fixtures, RESP client and assertions shared by the test suites."""
 import contextlib
 import json
 import socket
@@ -82,16 +82,23 @@ def receive(stream):
         return None
     if line == b"*-1":  # a nil array, kept apart from nil
         return line
-    if line.startswith(b"*"):
+    if line.startswith((b"*", b"%", b"~")):
         count = int(line[1:])
         assert 0 <= count <= 16384
-        return [receive(stream) for _ in range(count)]
-    if line.startswith(b"$"):
+        if line.startswith(b"*"):
+            return [receive(stream) for _ in range(count)]
+        if line.startswith(b"%"):
+            items = {receive(stream): receive(stream) for _ in range(count)}
+        else:
+            items = {receive(stream) for _ in range(count)}
+        assert len(items) == count
+        return items
+    if line.startswith((b"$", b"=")):
         length = int(line[1:])
         assert 0 <= length <= REQUEST
         data = stream.read(length + 2)
         assert len(data) == length + 2 and data[-2:] == b"\r\n"
-        return b"$" + data[:-2]
+        return line[:1] + data[:-2]
     return line
 
 
@@ -104,6 +111,18 @@ def request(client, *args):
 def check(client, expected, *args):
     actual = request(client, *args)
     assert actual == expected, (str(args)[:100], repr(expected)[:100], repr(actual)[:100])
+
+
+def hello_id(reply, proto):
+    if proto == 2:
+        assert isinstance(reply, list) and len(reply) == 14, reply
+        reply = dict(zip(reply[::2], reply[1::2]))
+    assert isinstance(reply, dict), reply
+    ident = reply[b"$id"]
+    assert ident.startswith(b":") and int(ident[1:]) > 0, reply
+    assert reply == {b"$server": b"$movkv", b"$version": b"$6.2.0", b"$proto": b":%d" % proto,
+                     b"$id": ident, b"$mode": b"$standalone", b"$role": b"$master", b"$modules": []}, reply
+    return ident
 
 
 def report(c, *sections):

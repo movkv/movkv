@@ -290,6 +290,7 @@ reclaim:
     command getdel, get_delete
     command getex, get_expire
     command hdel, hash_delete
+    command hello, hello
     command hexists, hash_exists
     command hget, hash_get
     command hgetall, hash_get_all
@@ -429,6 +430,7 @@ log_line:
     diff C, B
     num A, 2
     sc NR_write
+unknown_unlogged:
     address B, str_unknown
     jmp reply_literal
 
@@ -465,7 +467,7 @@ client:
     jl reply_arity
     load_pair A, C, M, ARGS+16
     cmpi C, 7
-    jne unknown_subcommand
+    jne client_probe
     lower_name A, 7
     name_is setinfo
     je client_info
@@ -476,6 +478,28 @@ client:
 client_info:
     arity 4
     jmp reply_ok
+
+// Clients probe for MAINT_NOTIFICATIONS on connect. Keep the error so they
+// can disable notifications, but leave the probe out of the server log.
+client_probe:
+    cmpi C, 19
+    jne unknown_subcommand
+    address B, str_maint_notifications
+    num E, 32
+client_letter:
+    read8 V, A
+    read8 D, B
+    cmpr V, D
+    je client_next                  // match '_' before folding ASCII letters
+    merge V, E
+    cmpr V, D
+    jne unknown_subcommand
+client_next:
+    plus A, 1
+    plus B, 1
+    minus C, 1
+    if_nonzero C, client_letter
+    jmp unknown_unlogged
 
 // CONFIG GET knows one parameter, by its name or as part of "*".
 config:
@@ -517,8 +541,11 @@ config_name:
 config_next:
     minus N, 1
     if_nonzero N, config_parameter
-    jmp reply_empty
+    num V, 0
+    jmp reply_map
 config_databases:
+    num V, 1
+    invoke reply_map
     address B, str_databases
     jmp reply_literal
 

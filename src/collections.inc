@@ -127,6 +127,9 @@ get_payload:
     jl reply_type
     je reply_nil
     payload_of P, B, C
+    load V, M, KIND
+    cmpi V, ZSET
+    je reply_score
     jmp reply_bulk
 
 set_contains:
@@ -610,7 +613,7 @@ incremented_score:
     load V, M, KIND
     cmpi V, HASH
     je reply_formatted
-    jmp reply_bulk
+    jmp reply_score
 count_change:
     load V, M, MODIFIED
     plus V, 1

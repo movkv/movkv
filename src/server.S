@@ -57,7 +57,7 @@
 .set RANGE_STOP, 1304
 .set REVERSED, 1312
 .set SCORES, 1320                   // 0 = names, 1 = with scores or values, 2 = values,
-                                    // 3 = a single name without an array
+                                    // 3 = a single name, 4 = nested member/score pairs
 .set BULK_PTR, 1328
 .set BULK_LEN, 1336
 .set CONDITION, 1344               // 1 = NX, 2 = XX
@@ -138,9 +138,11 @@
 .set CLOSING, 40
 .set INTEREST, 48                   // events registered with epoll
 .set CLIENT_DB, 56                  // selected database, in place for TAG
-.set LOCKED, 64                     // nonzero until AUTH succeeds
+.set LOCKED, 64                     // nonzero until AUTH or HELLO AUTH succeeds
 .set LOGIN_BY, 72                   // close the client if it is still locked then
-.set INPUT, 80
+.set PROTO, 80                      // RESP version for replies on this connection
+.set CLIENT_ID, 88
+.set INPUT, 96
 .set CAPACITY, VALUE_MAX+4096        // one encoded request
 .set OUTPUT, INPUT+CAPACITY
 .set REPLY_MAX, 16+15*(VALUE_MAX+16) // MGET can repeat a maximum-size value
@@ -592,6 +594,9 @@ client_ready:
     load V, M, CONNECTIONS
     plus V, 1
     store V, M, CONNECTIONS
+    store V, H, CLIENT_ID
+    num V, 2
+    store V, H, PROTO
     num B, 1
     num V, 1
     store V, H, INTEREST

@@ -1,4 +1,4 @@
-// Whole hashes and sets and the ranges of sorted sets and lists share the same RESP array emitter.
+// Whole hashes and sets and the ranges of sorted sets and lists share one reply loop.
 set_members:
     num E, 0
     num F, SET
@@ -252,11 +252,14 @@ bad_bound:
 range_empty:
     load V, M, ACTION
     cmpi V, 2
-    jb reply_empty
+    jb empty_collection
     cmpi V, 4
     je trim_all
     num V, 0
     jmp reply_number
+empty_collection:
+    num V, 0
+    jmp range_header
 read_range:
     invoke open_collection
     cmpi V, 0
@@ -378,29 +381,37 @@ range_forward:
     lshift A, 3
     reg P, E
     sum P, A
-    reg V, N
     load C, M, SCORES
     cmpi C, 3
     je range_entry
-    cmpi C, 1
-    jne range_header
-    lshift V, 1
-range_header:
-    invoke reply_array
+    reg V, N
+    invoke range_header
 range_entry:
     load S, P, 0
     load V, M, SCORES
     cmpi V, 2
     je range_payload
+    cmpi V, 4
+    jne range_name
+    num V, 2
+    invoke reply_array
+range_name:
     offset B, S, PAIR
     load32 C, S, 0
     invoke array_bulk
     load V, M, SCORES
-    cmpi V, 1
-    jne range_step
+    if_zero V, range_step
+    cmpi V, 3
+    je range_step
 range_payload:
     payload_of S, B, C
+    load V, M, KIND
+    cmpi V, ZSET
+    je range_score
     invoke array_bulk
+    jmp range_step
+range_score:
+    invoke reply_score
 range_step:
     plus P, 8
     load V, M, REVERSED
@@ -410,6 +421,27 @@ range_count:
     minus N, 1
     if_nonzero N, range_entry
     ret
+
+// V counts entries, including zero for an empty or missing collection.
+// RESP3 nests each member/score pair except for ZPOP{MIN,MAX} without count.
+range_header:
+    load D, M, KIND
+    cmpi D, SET
+    je reply_set
+    load C, M, SCORES
+    cmpi C, 1
+    jne reply_array
+    cmpi D, HASH
+    je reply_map
+    load C, H, PROTO
+    cmpi C, 2
+    je reply_flat_pairs
+    load C, M, ARGC
+    cmpi C, 2
+    je reply_flat_pairs
+    num C, 4
+    store C, M, SCORES
+    jmp reply_array
 
 // Remove the entries from ITEMS to the one at ITEM_END, inclusive.
 remove_span:

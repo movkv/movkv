@@ -19,12 +19,12 @@ set_open:
     jl reply_type
     load C, M, TAKE
     cmpi C, 0
-    je reply_empty
+    je set_empty
     jg set_found
     num C, 1
     if_zero V, reply_nil
 set_found:
-    if_zero V, reply_empty
+    if_zero V, set_empty
     offset F, M, WORK
     reg S, F
 set_index:
@@ -65,7 +65,7 @@ set_fill:                           // Linux can cut a request over 256 bytes sh
     cmpi V, 0
     jl set_next
     reg V, N
-    invoke reply_array
+    invoke reply_set
 // Swap a random member to the front, mark it for removal and reply with it. The
 // reply must be a copy, because the bytes are about to move.
 set_next:
@@ -115,3 +115,6 @@ set_kept:
     diff F, V
     reg N, F
     jmp shrink_value
+set_empty:
+    num V, 0
+    jmp reply_set

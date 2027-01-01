@@ -175,7 +175,7 @@ info_reply:
     offset B, M, TEMP
     reg C, P
     diff C, B
-    jmp reply_bulk
+    jmp reply_text
 
 // Append section N at P, after an empty line unless it is the first one.
 info_part:
