@@ -79,7 +79,7 @@ TEST_RUNNER = docker run --rm --init --network=host \
 test-image:
 	$(BAKE) test-image
 
-SUITES = integration fast protocol
+SUITES = integration fast commands protocol heap
 .PHONY: $(addprefix test-,$(SUITES))
 test $(addprefix test-,$(SUITES)): load test-image
 	@mkdir -p $(DIST)/tests

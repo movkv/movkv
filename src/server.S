@@ -13,23 +13,56 @@
 .set POLLER, 0
 .set LISTENER, 8
 .set EVENT, 16
+.set CLOCK, 32
 .set ARGC, 48
+.set FREE, 56                       // offset of first released slot, 0 if none
 .set ARGS, 64                       // 16 pairs of pointer, length
 .set CLIENTS_END, 320
+.set DEADLINE, 328
 .set EVENT_NEXT, 336
 .set EVENT_END, 344
 .set DIGITS_END, 384
 .set EVENTS, 448
+.set HEAP_USED, 1024                // bytes of the heap in use, dead or alive
+.set HEAP_LIVE, 1032                // bytes that would remain after compaction
+.set HEAP_TOUCHED, 1040             // bytes the kernel may still back with pages
+.set FRESH, 1048                    // first slot that was never used
+.set NEXT_EXPIRY, 1056              // lower bound on expirations, 0 if none
+.set SCAN, 1064                     // next heap record or 0 between passes
+.set DEST, 1072                     // end of the compacted prefix
+.set SCAN_STOP, 1080                // stop before starting a record here or later
+.set VDSO_CLOCK, 1088
 .set MSG, 1096                      // struct msghdr, zero except iov and iovlen
 .set VECTORS, MSG+56                // prefix, borrowed payload, CRLF
 // Command scratch, shared by all clients. No command yields mid-reply.
 .set KIND, 1200
+.set ARG_POS, 1256
+.set ARG_END, 1264
+.set REMOVING, 1288
+.set BULK_PTR, 1328
+.set BULK_LEN, 1336
+.set CONDITION, 1344               // 1 = NX, 2 = XX
+.set KEEP_TTL, 1560
+.set NEW_KEYS, 1568                 // slots that MSET needs
 .set SLOTS, 1728
+.set KEY_COUNT, 65536
+.set KEY_MAX, 256
+.set VALUE_MAX, 65536
+.set MEMORY_MAX, 268435456          // 256 MiB of live records
+.set TAG, 0                         // key hash << 16 | key length + 1
+.set KEY_MASK, 511
+.set VAL_LEN, 8                     // low 24 bits length, high byte type
+.set NEXT, 12                       // 32-bit arena offset, 0 ends a chain
+.set EXPIRY, 16                     // absolute monotonic ms, zero for persistent
+.set DATA, 24                       // key bytes in the heap, then the value
+.set ENTRY_SIZE, 32
+.set BUCKETS, SLOTS+ENTRY_SIZE*KEY_COUNT
+.set BUCKET_COUNT, 65536            // a power of two
 
 // The mapping starts on a kernel page boundary. Keep each client on its own
 // pages so disconnect can discard the entire slot on 4, 16 and 64 KiB kernels.
 .set PAGE_MAX, 65536
-.set CLIENTS, PAGE_MAX
+.set CLIENTS, (BUCKETS+4*BUCKET_COUNT+PAGE_MAX-1)/PAGE_MAX*PAGE_MAX
 .set CLIENT_COUNT, 32
 .set FD, 0
 .set USED, 8
@@ -39,9 +72,9 @@
 .set CLOSING, 40
 .set INTEREST, 48                   // events registered with epoll
 .set INPUT, 80
-.set CAPACITY, 69632
+.set CAPACITY, VALUE_MAX+4096        // one encoded request
 .set OUTPUT, INPUT+CAPACITY
-.set REPLY_MAX, CAPACITY+16
+.set REPLY_MAX, 16+15*(VALUE_MAX+16) // MGET can repeat a maximum-size value
 .set OUTPUT_SIZE, REPLY_MAX+16368    // demand-paged, plus a batch of small replies
 .set STRIDE, (OUTPUT+OUTPUT_SIZE+PAGE_MAX-1)/PAGE_MAX*PAGE_MAX
 .set DIRECT_MIN, 16384              // this reply always ends a batch
@@ -51,7 +84,12 @@
 .set KEEP_IDLE, 60
 .set KEEP_INTERVAL, 10
 .set KEEP_PROBES, 3
-.set WORK, CLIENTS+CLIENT_COUNT*STRIDE
+.set RECORD_WORD, 8                 // heap record: size << 32 | slot offset
+.set HEAP, CLIENTS+CLIENT_COUNT*STRIDE
+// Start a pass at 50% slack. Leave extra space for new writes during the pass.
+.set HEAP_SIZE, MEMORY_MAX/2*3+4194304
+.set SCAN_BYTES, 262144
+.set WORK, HEAP+HEAP_SIZE
 .set WORK_SIZE, 2*CAPACITY+4096
 .set TEMP, WORK+WORK_SIZE
 .set ARENA_SIZE, TEMP+WORK_SIZE
@@ -60,14 +98,20 @@
 .set SIGNAL_EVENT, 2
 
 // Enforce the layout even when changing the size limits.
-.if EVENTS + EVENT_SIZE * MAX_EVENTS > MSG
-    .error "event buffer overlaps message header"
+.if BUCKETS > 0x7fffffff
+    .error "slot offsets must fit the record header and bucket links"
+.endif
+.if EVENTS + EVENT_SIZE * MAX_EVENTS > HEAP_USED
+    .error "event buffer overlaps heap counters"
 .endif
 .if DIRECT_MIN <= OUTPUT_SIZE-REPLY_MAX || VECTORS+48 > KIND
     .error "direct replies must flush immediately and fit in the arena header"
 .endif
 .if REPLY_MAX > OUTPUT_SIZE
     .error "output buffer cannot fit a bulk reply"
+.endif
+.if KEY_MAX+1 > KEY_MASK
+    .error "key length must fit the tag"
 .endif
 
 .include "elf.inc"
@@ -85,6 +129,8 @@
     num B, ARENA_SIZE
     num C, 15                       // MADV_NOHUGEPAGE
     sc NR_madvise
+    reg P, INITIAL_SP
+    dispatch resolve_clock
     offset V, M, VECTORS
     store V, M, MSG+16
     num V, 3
@@ -93,6 +139,8 @@
     store V, M, VECTORS+32
     num V, 2
     store V, M, VECTORS+40
+    offset S, M, SLOTS
+    store S, M, FRESH
     offset P, M, CLIENTS+CLIENT_COUNT*STRIDE
     store P, M, CLIENTS_END
 
@@ -170,7 +218,25 @@ set_option:
 // batch and only its own event closes it, so no entry outlives its client.
 // Never keep pointers into a second client's buffers across events.
 poll:
+poll_heap:
+    load V, M, SCAN
+    if_nonzero V, poll_compact
+    load V, M, HEAP_USED            // compact when dead bytes exceed half of the
+    load C, M, HEAP_LIVE            // live ones, so each write pays a fixed share
+    diff V, C
+    rshift C, 1
+    plus C, 32768
+    cmpr V, C
+    jbe poll_events
+poll_compact:
+    num V, SCAN_BYTES
+    dispatch compact
+poll_events:
     num D, -1
+    load V, M, SCAN
+    if_zero V, poll_wait
+    num D, 0                        // service ready clients between slices
+poll_wait:
     load A, M, POLLER
     offset B, M, EVENTS
     num C, MAX_EVENTS
@@ -178,10 +244,10 @@ poll:
     num F, 8
     sc NR_epoll_pwait
     cmpi V, -4                      // EINTR
-    je poll
+    je poll_events
     cmpi V, 0
     jl fatal
-    je poll
+    je poll_heap
     offset P, M, EVENTS
     scale V, EVENT_SIZE
     sum V, P
@@ -196,6 +262,7 @@ take_event:
     load H, P, EVENT_DATA
     plus P, EVENT_SIZE
     store P, M, EVENT_NEXT
+    num NOW, 0                      // sampled on demand by clock
     cmpi H, SIGNAL_EVENT
     je shutdown
     jb new_client
@@ -430,8 +497,11 @@ fatal:
 
     copy_routine
 #include "strings.inc"
+#include "vdso.inc"
 #include "resp.inc"
+#include "heap.inc"
 #include "commands.inc"
+#include "collections.inc"
 #if defined(__aarch64__)
     .ltorg                          // include command literals in the ELF segment
 #endif

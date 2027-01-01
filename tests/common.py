@@ -5,6 +5,8 @@ import subprocess
 import time
 
 TEST_IMAGE = "movkv-tests"
+LIMIT = 65536  # keys in a full store
+MEMORY_MAX = 256 * 1024 * 1024  # bytes of live records
 LARGEST = bytes(range(256)) * 256  # 64 KiB, the longest value
 REQUEST = 69632  # bytes in the longest request
 
