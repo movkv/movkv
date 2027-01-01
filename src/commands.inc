@@ -1,10 +1,228 @@
-// Pack a lowercase token in little-endian order at assembly time. Use
-// word_is for the low 2..4 bytes.
+// Read the clock at most once per readiness event, and only for a command that
+// touches an expiration. Clobbers A, B, C, D and V.
+clock:
+    if_nonzero NOW, clock_ready
+    num A, 1                        // CLOCK_MONOTONIC
+    invoke read_clock
+    reg NOW, V
+clock_ready:
+    ret
+
+// Read clock A in milliseconds into V. Clobbers A, B, C and D.
+read_clock:
+    offset B, M, CLOCK
+    load V, M, VDSO_CLOCK
+    if_zero V, syscall_clock
+    call_clock
+    if_zero V, clock_ms
+syscall_clock:
+    sc NR_clock
+    cmpi V, 0
+    jl fatal
+clock_ms:
+    load V, M, CLOCK+8
+    num D, 1000000
+    divide
+    load C, M, CLOCK
+    scale C, 1000
+    sum V, C
+    ret
+
+// Lookup A (key), B (length). V = 1 for a match in S, 0 for a miss.
+// F points to the link that holds S, or where a missing key belongs.
+// E is the key's tag. The hash in it is FNV-1a.
+// P and N survive a lookup so DEL can process multiple keys.
+first_key:
+    load_pair A, B, M, ARGS+16
+lookup:
+    cmpi B, KEY_MAX                 // no such key, and its length would not
+    ja missed                       // fit the tag
+    reg D, A
+    reg C, B
+    num V, 2166136261
+    hash_bytes
+    reg E, V
+    lshift E, 16
+    sum E, B
+    plus E, 1
+    reg F, E
+    rshift F, 22                    // bucket from hash bits 8 to 23, scaled by 4
+    mask F, BUCKET_COUNT*4-4
+    sum F, M
+    plus F, BUCKETS
+walk:
+    load32 S, F, 0
+    if_zero S, missed
+    sum S, M
+    load V, S, TAG
+    cmpr V, E
+    jne next_link
+    reg A, D
+    load B, S, DATA
+    reg C, E
+    mask C, KEY_MASK
+    minus C, 1
+    equal
+    jne next_link
+    load V, S, EXPIRY
+    if_zero V, found
+    invoke clock
+    load V, S, EXPIRY
+    cmpr V, NOW
+    jg found
+    invoke release
+missed:
+    num V, 0
+    ret
+next_link:
+    offset F, S, NEXT
+    jmp walk
+found:
+    num V, 1
+    ret
+
+// Unlink S from the chain at F and return it to the free list. E, F, P and N
+// survive.
+release:
+    invoke retire
+    load32 V, S, NEXT
+    store32 V, F, 0
+    load V, M, FREE
+    store32 V, S, NEXT
+    reg V, S
+    diff V, M
+    store V, M, FREE
+    num V, 0
+    store V, S, TAG
+    ret
+
+// Insert the first argument after a missed lookup, using its E and F.
+// S = 0 if the store is full even after dropping expired keys.
+install:
+    load S, M, FREE
+    if_nonzero S, reuse_slot
+    load S, M, FRESH
+    offset V, M, BUCKETS
+    cmpr S, V
+    jb fresh_slot
+    invoke sweep
+    load S, M, FREE
+    if_zero S, installed
+    invoke first_key                // the sweep may have released F's slot
+    load S, M, FREE
+reuse_slot:
+    sum S, M
+    load32 V, S, NEXT
+    store V, M, FREE
+    jmp link_slot
+fresh_slot:
+    offset V, S, ENTRY_SIZE
+    store V, M, FRESH
+link_slot:
+    load32 V, F, 0
+    store32 V, S, NEXT
+    reg V, S
+    diff V, M
+    store32 V, F, 0
+    store E, S, TAG
+    num V, 0
+    store V, S, DATA                // the caller must assign a value
+installed:
+    ret
+
+// An earlier deadline may go stale on DEL, PERSIST or overwrite. That costs
+// at most one extra sweep. A sweep rebuilds the bound from all surviving keys.
+sweep:
+    load V, M, NEXT_EXPIRY
+    if_zero V, sweep_done
+    invoke clock
+    load V, M, NEXT_EXPIRY
+    cmpr V, NOW
+    ja sweep_done
+    num E, 0                        // earliest surviving deadline
+    offset P, M, BUCKETS
+sweep_bucket:
+    reg F, P
+sweep_link:
+    load32 S, F, 0
+    if_zero S, sweep_advance
+    sum S, M
+    load V, S, EXPIRY
+    if_zero V, sweep_keep
+    cmpr V, NOW
+    jg sweep_live
+    invoke release
+    jmp sweep_link
+sweep_live:
+    if_zero E, sweep_earlier
+    cmpr V, E
+    jae sweep_keep
+sweep_earlier:
+    reg E, V
+sweep_keep:
+    offset F, S, NEXT
+    jmp sweep_link
+sweep_advance:
+    plus P, 4
+    offset V, M, BUCKETS+BUCKET_COUNT*4
+    cmpr P, V
+    jb sweep_bucket
+    store E, M, NEXT_EXPIRY
+sweep_done:
+    ret
+
+// Store ARGS 2 under ARGS 1 with the expiration in DEADLINE. S = 0 if full.
+put:
+    invoke first_key
+    num C, 0
+    if_zero V, put_sized
+    invoke footprint
+// Continue with C = bytes that the key uses now, 0 for a key missed by lookup.
+// A refused write leaves the old value in place.
+put_sized:
+    load D, M, ARGS+24
+    load V, M, ARGS+40
+    sum D, V
+    plus D, RECORD_WORD+7
+    mask D, -8
+    diff D, C
+    if_zero D, overwrite            // same aligned size, including INCR
+    load V, M, HEAP_LIVE
+    sum D, V
+    cmpi D, MEMORY_MAX
+    ja put_reclaim
+    if_nonzero C, assign
+    invoke install
+    if_nonzero S, assign
+    ret
+put_reclaim:
+    invoke reclaim
+    if_nonzero V, put               // expired keys made room, look again
+    num S, 0
+    ret
+
+// Drop all expired keys if any could be due. V = the bytes that this freed.
+reclaim:
+    load V, M, HEAP_LIVE
+    store V, M, EVENT
+    invoke sweep
+    load V, M, EVENT
+    load C, M, HEAP_LIVE
+    diff V, C
+    ret
+
+// Pack up to 16 lowercase bytes into two little-endian words at assembly time.
+// Options use word_is for 2..4 bytes and name_is for 5..8 bytes.
 .macro token text
     .set token_value, 0
+    .set token_tail, 0
     .set token_bits, 0
     .irpc char, \text
-        .set token_value, token_value | ('\char' << token_bits)
+        .if token_bits < 64
+            .set token_value, token_value | ('\char' << token_bits)
+        .else
+            .set token_tail, token_tail | ('\char' << (token_bits-64))
+        .endif
         .set token_bits, token_bits + 8
     .endr
 .endm
@@ -12,21 +230,94 @@
     token \text
     cmpi V, token_value
 .endm
+// CRLF and the output buffer follow the last argument, so the load stays
+// in bounds. Both lower_name and name_is may clobber D.
+.macro lower_name ptr, length
+    load V, \ptr, 0
+    fold_ascii
+    trim_name \length
+.endm
+.macro name_is text
+    token \text
+    compare_name token_value
+.endm
 .macro arity count
     load V, M, ARGC
     cmpi V, \count
     jne reply_arity
 .endm
 
+// Keep one alphabetical list. Each expansion emits only comparisons for
+// the current length, so dispatch still skips every other length at runtime.
+.macro command text, handler
+    token \text
+    .if token_bits == command_bits
+        .if token_bits <= 32
+            cmpi V, token_value
+        .elseif token_bits <= 64
+            compare_name token_value
+        .else
+            lower_name A, 8
+            compare_name token_value
+            jne 1f
+            offset B, A, 8
+            lower_name B, (token_bits/8-8)
+            compare_name token_tail
+        .endif
+        je \handler
+1:
+    .endif
+.endm
+.macro commands length
+    .set command_bits, 8*\length
+    command decr, decrement
+    command decrby, decrement_by
+    command del, delete_keys
+    command exists, exists
+    command expire, expire
+    command get, get_value
+    command getdel, get_delete
+    command getex, get_expire
+    command incr, increment
+    command incrby, increment_by
+    command mget, multi_get
+    command mset, multi_set
+    command persist, persist
+    command pexpire, pexpire
+    command ping, ping
+    command pttl, pttl
+    command quit, quit
+    command set, set_value
+    command strlen, string_length
+    command ttl, ttl
+    command type, key_type
+.endm
+
 execute:
     load_pair A, C, M, ARGS
     lower_word A                    // even an empty name is followed by CRLF and buffer space
+    cmpi C, 3
+    jb reply_unknown
+    jne longer_command
+    mask V, 0xffffff
+    commands 3
+    jmp reply_unknown
+longer_command:
     cmpi C, 4
-    jne reply_unknown
-    word_is ping
-    je ping
-    word_is quit
-    je quit
+    jne long_command
+    commands 4
+    jmp reply_unknown
+long_command:
+    .irp length, 5,6,7
+        cmpi C, \length
+        jne 9f
+        .if \length <= 8
+            lower_name A, \length
+        .endif
+        commands \length
+        jmp reply_unknown
+9:
+    .endr
     jmp reply_unknown
 
 // Log the name too, so the container's log shows what a client is missing.
@@ -94,3 +385,477 @@ quit:
     num V, 1
     store V, H, CLOSING
     jmp reply_ok
+
+// Look up the first argument. Jump to missing with V = 0 if there is no such key
+// and reply with an error if it is not a string.
+.macro string_key missing
+    invoke first_key
+    if_zero V, \missing
+    slot_kind V
+    if_nonzero V, reply_type
+.endm
+
+get_value:
+    arity 2
+    string_key reply_nil
+get_reply:
+    value_of B, C
+    jmp reply_bulk
+
+string_length:
+    arity 2
+    string_key reply_number
+    value_length V
+    jmp reply_number
+
+// A released record keeps its bytes until the next command, and by then
+// reply_bulk has sent or copied them.
+get_delete:
+    arity 2
+    string_key reply_nil
+    value_of P, N
+    invoke release
+    reg B, P
+    reg C, N
+    jmp reply_bulk
+
+// Like Redis, a missing key hides an invalid TTL but not a syntax error.
+get_expire:
+    load V, M, ARGC
+    cmpi V, 2
+    jl reply_arity
+    offset B, M, ARGS+32
+    invoke string_options
+    merge C, E                      // the other options belong to SET
+    merge C, F
+    if_nonzero C, reply_syntax
+    string_key reply_nil
+    if_zero N, get_reply
+    invoke option_deadline
+    cmpi C, 1
+    je reply_integer_error
+    ja reply_bad_getex
+    load D, M, DEADLINE
+    invoke set_expiry
+    jmp get_reply
+
+key_type:
+    arity 2
+    invoke first_key
+    address B, str_none
+    if_zero V, reply_literal
+    address B, str_string
+    jmp reply_literal
+
+// Convert a positive duration V into a monotonic deadline. N is 1000
+// for seconds or 1 for milliseconds. Keep room for TTL rounding.
+deadline:
+    reg E, V
+    invoke clock
+    reg V, E
+    cmpi N, 1
+    je duration_ms
+    num D, 9223372036854775
+    cmpr V, D
+    ja invalid_number
+    scale V, 1000
+duration_ms:
+    num D, 9223372036854775307
+    diff D, NOW
+    cmpr V, D
+    ja invalid_number
+    sum V, NOW
+    store V, M, DEADLINE
+    num C, 0
+    ret
+
+// Turn the TTL argument at P, in units of N, into DEADLINE. C = 0 on success,
+// 1 if it is not an integer, 2 if it is out of range.
+option_deadline:
+    load_pair A, B, P, 0
+    invoke integer
+    if_nonzero C, ttl_done
+    cmpi V, 0
+    jle ttl_invalid
+    invoke deadline
+    if_zero C, ttl_done
+ttl_invalid:
+    num C, 2
+ttl_done:
+    ret
+
+// Read the options of SET and GETEX from B to the last argument. C = 0 on success.
+// E is 1 for NX or 2 for XX, and F is 1 for KEEPTTL. N is the unit of the TTL
+// argument at P in milliseconds, 0 without one. P and N survive a lookup.
+string_options:
+    num E, 0
+    num F, 0
+    num N, 0
+    load S, M, ARGC
+    lshift S, 4
+    sum S, M
+    plus S, ARGS
+string_option:
+    num C, 0
+    cmpr B, S
+    jae ttl_done
+    load_pair A, C, B, 0
+    plus B, 16
+    cmpi C, 2
+    je string_flag
+    cmpi C, 7
+    jne invalid_number
+    lower_name A, 7
+    name_is keepttl
+    jne invalid_number
+    if_nonzero N, invalid_number
+    num F, 1
+    jmp string_option
+string_flag:
+    lower_word A
+    mask V, 65535
+    num D, 1                        // NX, or PX in milliseconds
+    word_is nx
+    je string_condition
+    word_is px
+    je string_ttl
+    num D, 2
+    word_is xx
+    je string_condition
+    num D, 1000
+    word_is ex
+    jne invalid_number
+string_ttl:
+    if_nonzero F, invalid_number
+    if_zero N, string_unit
+    cmpr N, D
+    jne invalid_number
+string_unit:
+    reg N, D
+    cmpr B, S
+    jae invalid_number
+    reg P, B
+    plus B, 16
+    jmp string_option
+string_condition:
+    if_zero E, condition_set
+    cmpr E, D
+    jne invalid_number
+condition_set:
+    reg E, D
+    jmp string_option
+
+set_value:
+    load C, M, ARGC
+    cmpi C, 3
+    jl reply_arity
+    load V, M, ARGS+24
+    cmpi V, KEY_MAX
+    ja reply_limit
+    load V, M, ARGS+40
+    cmpi V, VALUE_MAX
+    ja reply_limit
+    num V, 0
+    store V, M, DEADLINE
+    cmpi C, 3
+    jne set_options
+    invoke put
+set_reply:
+    if_zero S, reply_full
+    jmp reply_ok
+set_options:
+    offset B, M, ARGS+48
+    invoke string_options
+    if_nonzero C, reply_syntax
+    store E, M, CONDITION
+    store F, M, KEEP_TTL
+    if_zero N, set_lookup
+    invoke option_deadline
+    cmpi C, 1
+    je reply_integer_error
+    ja reply_bad_ttl
+set_lookup:
+    invoke first_key
+    load D, M, CONDITION
+    if_zero V, set_missing
+    cmpi D, 1
+    je reply_nil
+    load V, M, KEEP_TTL
+    if_zero V, set_replace
+    load V, S, EXPIRY
+    store V, M, DEADLINE
+set_replace:
+    invoke footprint
+    jmp set_sized
+set_missing:
+    cmpi D, 2
+    je reply_nil
+    num C, 0
+set_sized:
+    invoke put_sized
+    jmp set_reply
+
+// MSET writes all pairs or none, so first check the limits and the room for all
+// of them. Only the last value of a repeated key counts.
+multi_set:
+    load V, M, ARGC
+    cmpi V, 3
+    jl reply_arity
+    reg C, V
+    mask C, 1
+    if_zero C, reply_arity
+    lshift V, 4
+    sum V, M
+    plus V, ARGS
+    store V, M, ARG_END
+mset_measure:
+    num N, 0                        // bytes that the store will grow by
+    store N, M, NEW_KEYS
+    offset P, M, ARGS+16
+mset_size:
+    load B, P, 8
+    cmpi B, KEY_MAX
+    ja reply_limit
+    load V, P, 24
+    cmpi V, VALUE_MAX
+    ja reply_limit
+    invoke set_again
+    if_nonzero V, mset_sized
+    load_pair A, B, P, 0
+    invoke lookup
+    if_zero V, mset_new
+    invoke footprint
+    diff N, C
+    jmp mset_grow
+mset_new:
+    load V, M, NEW_KEYS
+    plus V, 1
+    store V, M, NEW_KEYS
+mset_grow:
+    load V, P, 8
+    load D, P, 24
+    sum V, D
+    plus V, RECORD_WORD+7
+    mask V, -8
+    sum N, V
+mset_sized:
+    plus P, 32
+    load V, M, ARG_END
+    cmpr P, V
+    jb mset_size
+
+    load V, M, HEAP_LIVE
+    sum V, N
+    cmpi V, MEMORY_MAX
+    ja mset_reclaim
+    reg V, M                        // slots that were never used
+    plus V, BUCKETS
+    load C, M, FRESH
+    diff V, C
+    rshift V, 5                     // ENTRY_SIZE
+    load D, M, NEW_KEYS
+    load S, M, FREE
+mset_slot:
+    cmpr V, D
+    jae mset_write
+    if_zero S, mset_reclaim
+    sum S, M
+    load32 S, S, NEXT
+    plus V, 1
+    jmp mset_slot
+mset_reclaim:
+    invoke reclaim
+    if_nonzero V, mset_measure
+    jmp reply_full
+
+// From here on nothing can fail. The live data may pass its limit until a later
+// pair shrinks, which the slack at the end of the heap absorbs.
+mset_write:
+    num V, 0
+    store V, M, DEADLINE
+    offset P, M, ARGS+16
+mset_pair:
+    invoke set_again
+    if_nonzero V, mset_next
+    load_pair A, B, P, 0            // assign takes the first two arguments
+    load_pair C, D, P, 16
+    store_pair A, B, M, ARGS+16
+    store_pair C, D, M, ARGS+32
+    store P, M, ARG_POS
+    invoke lookup
+    if_nonzero V, mset_assign
+    invoke install
+mset_assign:
+    invoke assign
+    load P, M, ARG_POS
+mset_next:
+    plus P, 32
+    load V, M, ARG_END
+    cmpr P, V
+    jb mset_pair
+    jmp reply_ok
+
+// V = 1 if a later pair sets the key of the pair at P again. Keeps P and N.
+set_again:
+    reg F, P
+set_later:
+    plus F, 32
+    load V, M, ARG_END
+    cmpr F, V
+    jae missed
+    load C, P, 8
+    load V, F, 8
+    cmpr C, V
+    jne set_later
+    load A, P, 0
+    load B, F, 0
+    equal
+    jne set_later
+    jmp found
+
+// Count the keys that exist, and for DEL remove them. A repeated key counts
+// again for EXISTS.
+exists:
+    num V, 0
+    jmp count_keys
+delete_keys:
+    num V, 1
+count_keys:
+    store V, M, REMOVING
+    load V, M, ARGC
+    cmpi V, 2
+    jl reply_arity
+    offset P, M, ARGS+16
+    num N, 0
+delete_next:
+    load_pair A, B, P, 0
+    invoke lookup
+    if_zero V, delete_advance
+    plus N, 1
+    load V, M, REMOVING
+    if_zero V, delete_advance
+    invoke release
+delete_advance:
+    plus P, 16
+    load V, M, ARGC
+    scale V, 16
+    sum V, M
+    plus V, ARGS
+    cmpr P, V
+    jb delete_next
+    reg V, N
+    jmp reply_number
+
+// Counters. N is the amount to add.
+increment_by:
+    num P, 0
+    jmp read_amount
+decrement_by:
+    num P, 1
+read_amount:
+    arity 3
+    load_pair A, B, M, ARGS+32
+    invoke integer
+    if_nonzero C, reply_integer_error
+    reg N, V
+    if_zero P, add_amount
+    num D, 1<<63                    // INT64_MIN has no positive counterpart
+    cmpr V, D
+    je reply_overflow
+    invert N
+    jmp add_amount
+decrement:
+    num N, -1
+    jmp add_one
+increment:
+    num N, 1
+add_one:
+    arity 2
+add_amount:
+    load V, M, ARGS+24
+    cmpi V, KEY_MAX
+    ja reply_limit
+    num V, 0
+    store V, M, DEADLINE
+    string_key add_missing
+    load V, S, EXPIRY
+    store V, M, DEADLINE
+    value_of A, B
+    invoke integer
+    if_nonzero C, reply_integer_error
+    add_checked V, N, reply_overflow
+    invoke format
+    store_pair B, C, M, ARGS+32
+    invoke footprint
+    invoke put_sized
+    jmp add_reply
+add_missing:
+    reg V, N
+    invoke format
+    store_pair B, C, M, ARGS+32
+    invoke put                      // format clobbered the lookup's result
+add_reply:
+    if_zero S, reply_full
+    load B, M, ARGS+32              // reuse the decimal bytes just stored
+    load C, M, ARGS+40
+    jmp reply_formatted
+
+pexpire:
+    num N, 1
+    jmp expire_in
+expire:
+    num N, 1000
+expire_in:
+    arity 3
+    load_pair A, B, M, ARGS+32
+    invoke integer
+    if_nonzero C, reply_integer_error
+    cmpi V, 0
+    jle expire_now
+    invoke deadline
+    if_nonzero C, reply_integer_error
+    invoke first_key
+    if_zero V, reply_number
+    load D, M, DEADLINE
+    invoke set_expiry
+    jmp reply_number
+expire_now:
+    invoke first_key
+    if_zero V, reply_number
+    invoke release
+    num V, 1
+    jmp reply_number
+persist:
+    arity 2
+    invoke first_key
+    if_zero V, reply_number
+    load V, S, EXPIRY
+    if_zero V, reply_number
+    num D, 0
+    store D, S, EXPIRY
+    num V, 1
+    jmp reply_number
+ttl:
+    num N, 1000
+    jmp remaining
+pttl:
+    num N, 1
+remaining:
+    arity 2
+    invoke first_key
+    if_zero V, missing_ttl
+    load V, S, EXPIRY
+    if_zero V, no_expiry
+    diff V, NOW
+    cmpi N, 1
+    je reply_number
+    plus V, 500
+    num D, 1000
+    divide
+    jmp reply_number
+missing_ttl:
+    num V, -2
+    jmp reply_number
+no_expiry:
+    num V, -1
+    jmp reply_number

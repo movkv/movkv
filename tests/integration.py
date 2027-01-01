@@ -2,6 +2,8 @@
 import argparse
 from pathlib import Path
 
+import commands
+import heap
 import protocol
 from common import server
 from results import run
@@ -9,7 +11,15 @@ from results import run
 
 def fast(arch):
     with server(arch) as port:
+        commands.basic(port)
         protocol.transport(port)
+
+
+def test_commands(arch):
+    with server(arch) as port:
+        commands.basic(port)
+        commands.edges(port)
+        commands.expiration(port)
 
 
 def test_protocol(arch):
@@ -19,8 +29,15 @@ def test_protocol(arch):
     protocol.restarts(arch)
 
 
+def test_heap(arch):
+    with server(arch) as port:
+        heap.compaction(port)
+
+
 SUITES = {
+    "commands": test_commands,
     "protocol": test_protocol,
+    "heap": test_heap,
 }
 
 

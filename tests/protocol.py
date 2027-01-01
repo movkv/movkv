@@ -7,6 +7,41 @@ from common import TEST_IMAGE, LARGEST, REQUEST, check, connect, docker, frame, 
 
 
 def transport(port):
+    with connect(port) as slow, connect(port) as other:
+        msg = frame("SET", b"key\x00", b"\r\n$*\xff")
+        for chunk in (msg[:1], msg[1:12], msg[12:-1]):
+            slow[0].sendall(chunk)
+            check(other, None, "GET", b"key\x00")
+        slow[0].sendall(msg[-1:] + frame("GET", b"key\x00") + frame("PING")[:2])
+        assert receive(slow[1]) == b"+OK"
+        assert receive(slow[1]) == b"$\r\n$*\xff"
+        slow[0].sendall(frame("PING")[2:])
+        assert receive(slow[1]) == b"+PONG"
+        check(other, b":1", "DEL", b"key\x00")
+
+        # Split every byte of the compact 3-letter command prefix. A PING
+        # before the fragment makes the server process it before the tail.
+        for args, reply in [(("SeT", b"\0", b""), b"+OK"), (("GET", b"\0"), b"$")]:
+            msg = frame(*args)
+            for cut in range(1, 15):
+                slow[0].sendall(frame("PING") + msg[:cut])
+                assert receive(slow[1]) == b"+PONG"
+                slow[0].sendall(msg[cut:])
+                assert receive(slow[1]) == reply
+        slow[0].sendall(b"*02\r\n$03\r\nget\r\n$1\r\n\0\r\n")
+        assert receive(slow[1]) == b"$"
+        check(other, b":1", "DEL", b"\0")
+
+        # Both sockets increment the same counter in pipelines > 8 KiB.
+        pipeline = frame("INCR", "shared") * 500
+        for client in (slow, other):
+            client[0].sendall(pipeline)
+        replies = [int(receive(c[1])[1:]) for c in (slow, other) for _ in range(500)]
+        assert sorted(replies) == list(range(1, 1001))
+        check(other, b"$1000", "GET", "shared")
+        check(other, b"+OK", "QUIT")
+        assert other[1].read(1) == b""
+
     # The limit counts the whole encoded frame. Keep the next frame in the same
     # write to exercise the exact point where the input buffer rolls over.
     overhead = len(frame("PING", b"x" * REQUEST)) - REQUEST
@@ -46,8 +81,17 @@ def batching(port):
             assert [receive(c[1]) for _ in range(4)] == [b"+PONG"] * 3 + [last]
             assert c[1].read(1) == b""
     with connect(port) as c:
+        big, value = b"m" * (REQUEST - 40), LARGEST
+        check(c, b"+OK", "SET", "big", value)
+        c[0].sendall((frame("PING", big) + frame("GET", "big") * 2 + ping) * 2)
+        for _ in range(2):
+            assert receive(c[1]) == b"$" + big
+            for _ in range(2):
+                assert receive(c[1]) == b"$" + value
+            assert receive(c[1]) == b"+PONG"
+        check(c, b":1", "DEL", "big")
         for size in (16383, 16384, 16385):
-            data = LARGEST[:size]
+            data = value[:size]
             c[0].sendall(ping + frame("PING", data) + ping)
             assert [receive(c[1]) for _ in range(3)] == [b"+PONG", b"$" + data, b"+PONG"]
         # Separate small writes used to wait 40 ms for a delayed ACK.

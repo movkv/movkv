@@ -112,6 +112,55 @@ short_length:
     num V, -2
     ret
 
+// Parse a canonical signed 64-bit decimal from A, length B. Return V,
+// C = 0 on success. No whitespace, plus sign, leading zeroes or negative zero.
+integer:
+    num V, 0
+    num F, 0
+    if_zero B, invalid_number
+    read8 D, A
+    cmpi D, 45
+    jne first_digit
+    num F, 1
+    plus A, 1
+    minus B, 1
+    if_zero B, invalid_number
+    read8 D, A
+first_digit:
+    cmpi D, 48
+    jne nonzero
+    sum B, F
+    cmpi B, 1
+    jne invalid_number
+    num C, 0
+    ret
+nonzero:
+    num E, 922337203685477580
+digit_loop:
+    read8 D, A
+    minus D, 48
+    cmpi D, 9
+    ja invalid_number
+    cmpr V, E
+    ja invalid_number
+    jb digit_ok
+    offset C, F, 7                  // last digit <= 7 or 8 for INT64_MIN
+    cmpr D, C
+    ja invalid_number
+digit_ok:
+    append_digit V, D
+    plus A, 1
+    minus B, 1
+    if_nonzero B, digit_loop
+    if_zero F, positive
+    invert V
+positive:
+    num C, 0
+    ret
+invalid_number:
+    num C, 1
+    ret
+
 // Format signed V backwards into scratch. Return pointer B and length C.
 // Unsigned division also works for the magnitude of INT64_MIN.
 format:
@@ -143,6 +192,28 @@ formatted:
     sum A, H
     plus A, OUTPUT
 .endm
+reply_number:
+    invoke format
+reply_formatted:
+    reply_tail
+    put8 58, A                      // ':'
+    plus A, 1
+    jmp reply_bytes
+reply_array:
+    invoke format
+    reply_tail
+    put8 42, A                      // '*'
+    plus A, 1
+    jmp reply_bytes
+// Array elements must be buffered even when large. Preserve P/N for loops.
+array_bulk:
+    store B, M, BULK_PTR
+    store C, M, BULK_LEN
+    reg V, C
+    invoke bulk_header
+    load B, M, BULK_PTR
+    load C, M, BULK_LEN
+    jmp reply_bytes
 reply_bulk:
     reg P, B
     reg N, C
@@ -187,9 +258,18 @@ bulk_end:
     jmp reply_literal
 .endm
 fixed reply_ok, str_ok
+fixed reply_nil, str_nil
 fixed reply_pong, str_pong
 fixed reply_arity, str_arity
+fixed reply_integer_error, str_integer
+fixed reply_overflow, str_overflow
 fixed reply_protocol, str_protocol
+fixed reply_limit, str_limit
+fixed reply_full, str_full
+fixed reply_syntax, str_syntax
+fixed reply_bad_ttl, str_ttl
+fixed reply_bad_getex, str_ttl_getex
+fixed reply_type, str_type
 fixed reply_empty, str_empty
 
 reply_literal:

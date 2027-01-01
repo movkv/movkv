@@ -5,12 +5,23 @@
 9:
 .endm
 literal str_ok, "+OK"
+literal str_nil, "$-1"
 literal str_pong, "+PONG"
 literal str_unknown, "-ERR unknown command"
 literal str_log_unknown, "movkv: unknown command "
 literal str_ready, "movkv: ready on port 6379\n"
 literal str_no_port, "movkv: cannot listen on port 6379\n"
 literal str_arity, "-ERR wrong number of arguments"
+literal str_integer, "-ERR value is not an integer or out of range"
+literal str_overflow, "-ERR increment or decrement would overflow"
 literal str_protocol, "-ERR Protocol error"
+literal str_limit, "-ERR key or value too large"
+literal str_full, "-OOM store is full"
+literal str_syntax, "-ERR syntax error"
+literal str_ttl, "-ERR invalid expire time in 'set' command"
+literal str_ttl_getex, "-ERR invalid expire time in 'getex' command"
+literal str_type, "-WRONGTYPE Operation against a key holding the wrong kind of value"
 literal str_empty, "*0"
+literal str_none, "+none"
+literal str_string, "+string"
 .balign 4, 0
