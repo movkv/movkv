@@ -7,6 +7,7 @@ endif
 endif
 PORT ?= 6379
 MEMORY_ROUNDS ?= 8
+BENCH_RUNS ?= 1
 VOLUME ?= movkv-data
 REPO ?= imelnichenko/movkv
 TAG ?= latest
@@ -95,6 +96,13 @@ test $(addprefix test-,$(SUITES)): load test-image
 test-both:
 	$(MAKE) test ARCH=arm64
 	$(MAKE) test ARCH=amd64
+
+.PHONY: test-bench test-bench-large
+test-bench test-bench-large: load test-image
+	$(BAKE) bench-redis
+	@mkdir -p $(DIST)/tests
+	$(TEST_RUNNER) tests/bench.py $(ARCH) $(if $(filter test-bench-large,$@),--large) \
+		--runs $(BENCH_RUNS) $(if $(BENCH_REQUESTS),--requests $(BENCH_REQUESTS))
 
 .PHONY: clean
 clean:

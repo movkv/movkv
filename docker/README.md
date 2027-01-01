@@ -9,6 +9,7 @@ Run Make from the repository root with Docker and Buildx installed. Set `ARCH=am
 | `make size`, `make inspect`, `make disasm` | Image sizes, ELF headers and disassembly |
 | `make run`, `make cli` | Start MovKV and connect from another terminal |
 | `make test` | Run the test suite |
+| `make test-bench`, `make test-bench-large` | [Benchmark against Redis](../tests/README.md#benchmark) with 100-byte or larger values |
 
 ## Tool images
 

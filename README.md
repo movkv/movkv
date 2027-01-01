@@ -2,6 +2,18 @@
 
 MovKV is a key-value server written in assembly that calls the Linux kernel directly. It keeps strings, hashes, lists, sets and sorted sets in memory, saves them to a volume and supports a subset of Redis commands, so `redis-cli` works with it.
 
+| | Size |
+| --- | ---: |
+| The file you are reading | 19.0 KB |
+| **[MovKV image](https://hub.docker.com/r/imelnichenko/movkv), ARM64 (x86-64)** | **14.3 KB (13.8 KB)** |
+| `redis:8-alpine` image | 34,400 KB |
+
+Image sizes are compressed and include the manifest and config. MovKV uses Zopfli at build time to compress its single layer in gzip format.
+
+- **No libc.** MovKV uses 32 Linux system calls, invoking them directly with `syscall` on x86-64 and `svc` on ARM64.
+- **No base image.** The image contains one executable of 25–26 KB and an empty directory for data. It has no shell, package manager or libraries.
+- **Made for a container.** It runs as an unprivileged user on a read-only file system, saves its data on `docker stop` and needs less than 1 MB of memory for a small store.
+
 MovKV holds up to 65,536 keys and 256 MiB of data, with a limit of 64 KiB per value. It is experimental and has no TLS, so passwords and data travel unencrypted. Keep it on a trusted network.
 
 ## Run
@@ -241,7 +253,34 @@ A `GET` follows the hash index to a slot that points to the key and value in the
 - **Safe snapshots.** Requests wait while MovKV writes the temporary file. A child process then adds a checksum, syncs the file and renames it to `/data/movkv.db`. On shutdown the server completes these steps itself. If the checksum is missing or invalid at startup, the server refuses to start and leaves the file alone.
 - **A fast clock.** The time comes from the kernel's vDSO, without a system call. If the vDSO is missing, the server falls back to `clock_gettime`.
 
-See [Building MovKV](docker/README.md) and [Tests](tests/README.md).
+See [Building MovKV](docker/README.md) and [Tests and benchmarks](tests/README.md).
+
+## Compared with Redis
+
+Both servers ran on ARM64 in Docker Desktop with saving turned off and a limit of **a quarter of a CPU core** each. The table shows medians of five `redis-benchmark` runs with 20 clients and 10,000 keys (1,000 for 64,000-byte values).
+
+| Requests per second | MovKV | Redis 8.6 |
+| --- | ---: | ---: |
+| GET, 100 bytes | 45,000 | 42,000 |
+| SET, 100 bytes | 46,000 | 43,000 |
+| GET, 100 bytes, pipeline of 16 | **531,000** | 320,000 |
+| SET, 100 bytes, pipeline of 16 | **545,000** | 342,000 |
+| GET, 4,000 bytes | 39,700 | 37,300 |
+| SET, 4,000 bytes | 40,700 | 37,800 |
+| GET, 64,000 bytes | 19,300 | 18,100 |
+| SET, 64,000 bytes | **15,100** | 3,900 |
+
+The client used each server's loopback interface for all value sizes. Each run sent 100,000 requests per command (1,000,000 with pipelining). Individual results were within 13% of the median for each case. See [benchmark instructions](tests/README.md#benchmark).
+
+| Private memory | MovKV | Redis 8.6 |
+| --- | ---: | ---: |
+| Empty | **0.02 MB** | 10.0 MB |
+| 1,000 keys of 100 bytes | **0.3 MB** | 10.2 MB |
+| 10,000 keys of 100 bytes | **1.7 MB** | 11.4 MB |
+| 10,000 keys of 1,000 bytes | **10.7 MB** | 20.8 MB |
+| 10,000 keys of 4,000 bytes | **40.7 MB** | 52.0 MB |
+| 16,000 keys of 4,000 bytes | **65.0 MB** | 77.2 MB |
+| 1,000 keys of 64,000 bytes | **64.2 MB** | 76.7 MB |
 
 ## License
 
