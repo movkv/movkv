@@ -28,6 +28,13 @@ target "redis" {
   dockerfile = "docker/redis/Dockerfile"
 }
 
+target "bench-redis" {
+  inherits = ["redis"]
+  platforms = ["linux/${ARCH}"]
+  tags = ["movkv-redis:${ARCH}"]
+  output = ["type=docker"]
+}
+
 target "zopfli" {
   dockerfile = "docker/zopfli/Dockerfile"
   contexts = { python-base = "target:python" }
