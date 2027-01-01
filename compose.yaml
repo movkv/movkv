@@ -6,6 +6,7 @@ services:
     ports:
       - 127.0.0.1:6379:6379
     environment:
+      MOVKV_PASSWORD: ${MOVKV_PASSWORD}              # Nonempty password from .env. Omit this line for open access
       MOVKV_SAVE_INTERVAL: ${MOVKV_SAVE_INTERVAL-5}  # Seconds after the first change (default 5)
     volumes:
       - movkv-data:/data

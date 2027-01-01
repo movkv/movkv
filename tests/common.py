@@ -12,6 +12,7 @@ LIMIT = 65536  # keys in a full store
 MEMORY_MAX = 256 * 1024 * 1024  # bytes of live records
 LARGEST = bytes(range(256)) * 256  # 64 KiB, the longest value
 REQUEST = 69632  # bytes in the longest request
+LOCKED = b"-NOAUTH Authentication required."
 
 
 def docker(*args):
@@ -42,7 +43,7 @@ def server(arch, volume=None, stop=False, env=(), options=(), image="movkv", com
         for attempt in range(50):
             try:
                 with connect(port) as conn:
-                    check(conn, b"+PONG", "PING")
+                    assert request(conn, "PING") in (b"+PONG", LOCKED)
                 break
             except OSError:
                 if attempt == 49:
@@ -133,6 +134,16 @@ def scan(c, *options):
         keys += [k[1:] for k in page]
         if cursor == b"0":
             return keys
+
+
+def container_id(port):
+    running = docker("ps", "--format", "{{.ID}} {{.Ports}}").splitlines()
+    ident, = [line.split()[0] for line in running if f":{port}->" in line]
+    return ident
+
+
+def container_log(port):
+    return subprocess.run(["docker", "logs", container_id(port)], check=True, capture_output=True).stderr
 
 
 def error(c, *args):

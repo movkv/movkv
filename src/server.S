@@ -79,6 +79,8 @@
 .set SLOT_END, 1520
 .set FOUND, 1528
 .set DB, 1536                       // database of the command, in place for TAG
+.set PASSWORD, 1544                 // in the environment, 0 if none
+.set PASSWORD_LEN, 1552
 .set KEEP_TTL, 1560
 .set NEW_KEYS, 1568                 // slots that MSET needs
 .set AMOUNT, 1576
@@ -89,6 +91,7 @@
 .set LAST_SAVE, 1648                // and of the last one saved or loaded, 0 if none
 .set SAVE_FAILED, 1656              // 1 if the last save failed
 .set SAVE_SUM, 1696                 // checksum of a snapshot, for commit only
+.set LOGIN_DUE, 1704                // no client has to log in before, 0 if none
 .set SLOTS, 1728
 .set KEY_COUNT, 65536
 .set KEY_MAX, 256
@@ -125,6 +128,8 @@
 .set CLOSING, 40
 .set INTEREST, 48                   // events registered with epoll
 .set CLIENT_DB, 56                  // selected database, in place for TAG
+.set LOCKED, 64                     // nonzero until AUTH succeeds
+.set LOGIN_BY, 72                   // close the client if it is still locked then
 .set INPUT, 80
 .set CAPACITY, VALUE_MAX+4096        // one encoded request
 .set OUTPUT, INPUT+CAPACITY
@@ -133,6 +138,7 @@
 .set STRIDE, (OUTPUT+OUTPUT_SIZE+PAGE_MAX-1)/PAGE_MAX*PAGE_MAX
 .set DIRECT_MIN, 16384              // this reply always ends a batch
 .set MAX_EVENTS, CLIENT_COUNT+3
+.set LOGIN_MS, 10000
 // Seconds until the first probe of a silent connection and between probes. After
 // so many without an answer the kernel reports an error and the client is closed.
 .set KEEP_IDLE, 60
@@ -278,6 +284,11 @@ set_option:
     cmpi V, 0
     jl fatal
     dispatch start_saving
+    load V, M, PASSWORD
+    if_nonzero V, announce
+    address B, str_no_password
+    dispatch complain
+announce:
     address B, str_ready
     dispatch complain
 
@@ -305,6 +316,39 @@ poll_compact:
     dispatch compact
 poll_events:
     num D, -1
+    load V, M, LOGIN_DUE
+    if_zero V, poll_slice
+    num NOW, 0
+    dispatch clock
+    load D, M, LOGIN_DUE
+    diff D, NOW
+    cmpi D, 0
+    jg poll_slice                   // wait no longer than that
+    // Close one late client and come back, or find the next deadline. The last
+    // batch of events is done, so this cannot leave one for a closed client.
+    num D, 0
+    offset H, M, CLIENTS
+    load N, M, CLIENTS_END
+login_client:
+    load V, H, FD
+    if_zero V, login_next
+    load V, H, LOCKED
+    if_zero V, login_next
+    load V, H, LOGIN_BY
+    cmpr V, NOW
+    jbe disconnect
+    if_zero D, login_earlier
+    cmpr V, D
+    jae login_next
+login_earlier:
+    reg D, V
+login_next:
+    plus H, STRIDE
+    cmpr H, N
+    jb login_client
+    store D, M, LOGIN_DUE
+    jmp poll_events
+poll_slice:
     load V, M, SCAN
     if_zero V, poll_wait
     num D, 0                        // service ready clients between slices
@@ -515,6 +559,17 @@ register_client:
     store V, H, CURSOR
     store V, H, CLOSING
     store V, H, CLIENT_DB
+    load V, M, PASSWORD
+    store V, H, LOCKED
+    if_zero V, client_ready
+    dispatch clock
+    offset V, NOW, LOGIN_MS
+    store V, H, LOGIN_BY
+    load C, M, LOGIN_DUE
+    if_nonzero C, client_ready      // another client is due first
+    store V, M, LOGIN_DUE
+client_ready:
+    load C, H, FD
     num B, 1
     num V, 1
     store V, H, INTEREST
@@ -563,6 +618,7 @@ fatal:
 #include "resp.inc"
 #include "heap.inc"
 #include "commands.inc"
+#include "auth.inc"
 #include "collections.inc"
 #include "scores.inc"
 #include "ranges.inc"
