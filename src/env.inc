@@ -1,3 +1,4 @@
+literal env_password, "MOVKV_PASSWORD="
 literal env_interval, "MOVKV_SAVE_INTERVAL="
 .balign 4, 0
 
@@ -23,6 +24,8 @@ next_env:
     load S, P, 0
     plus P, 8
     if_zero S, env_done
+    env_is env_password
+    je read_password
     env_is env_interval
     jne next_env
     invoke env_length
@@ -35,6 +38,13 @@ next_env:
     jmp next_env
 bad_interval:
     address B, str_bad_interval
+    jmp die
+read_password:
+    invoke env_length
+    store A, M, PASSWORD
+    store B, M, PASSWORD_LEN
+    if_nonzero B, next_env
+    address B, str_empty_password
     jmp die
 env_done:
     ret

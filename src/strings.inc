@@ -34,6 +34,13 @@ literal str_hash, "+hash"
 literal str_zset, "+zset"
 literal str_set, "+set"
 literal str_list, "+list"
+literal str_locked, "-NOAUTH Authentication required."
+literal str_denied_login, "-WRONGPASS invalid username-password pair or user is disabled."
+literal str_not_needed, "-ERR AUTH called without any password configured"
+literal str_no_password, "movkv: no password set, every client has full access\n"
+literal str_empty_password, "movkv: MOVKV_PASSWORD is empty, refusing to start\n"
 literal str_bad_interval, "movkv: MOVKV_SAVE_INTERVAL must be 1 to 2147483647 seconds\n"
 literal str_databases, "*2\r\n$9\r\ndatabases\r\n$2\r\n16"
+str_default:
+    .ascii "default"
 .balign 4, 0

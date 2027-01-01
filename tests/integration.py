@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 
+import auth
 import commands
 import data_types
 import getrandom
@@ -55,6 +56,10 @@ def test_heap(arch):
         heap.memory_limit(port)
 
 
+def test_auth(arch):
+    auth.authentication(arch)
+
+
 def test_persistence(arch):
     persistence.persistence(arch)
 
@@ -63,6 +68,7 @@ SUITES = {
     "commands": test_commands,
     "protocol": test_protocol,
     "heap": test_heap,
+    "auth": test_auth,
     "random": getrandom.random_source,
     "persistence": test_persistence,
 }

@@ -272,6 +272,7 @@ reclaim:
 .endm
 .macro commands length
     .set command_bits, 8*\length
+    command auth, auth
     command client, client
     command config, config
     command dbsize, db_size
@@ -339,6 +340,8 @@ reclaim:
 .endm
 
 execute:
+    load V, H, LOCKED
+    if_nonzero V, locked
     load V, H, CLIENT_DB
     store V, M, DB
     load_pair A, C, M, ARGS

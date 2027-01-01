@@ -2,6 +2,8 @@
 
 MovKV is a key-value server written in assembly that calls the Linux kernel directly. It keeps strings, hashes, lists, sets and sorted sets in memory, saves them to a volume and supports a subset of Redis commands, so `redis-cli` works with it.
 
+MovKV holds up to 65,536 keys and 256 MiB of data, with a limit of 64 KiB per value. It is experimental and has no TLS, so passwords and data travel unencrypted. Keep it on a trusted network.
+
 ## Run
 
 Add the service and its volume to `compose.yaml`.
@@ -32,10 +34,11 @@ redis-cli GET greeting
 
 The replies are `PONG`, `OK` and `hello`.
 
-To change how often MovKV saves, add this setting to the service.
+To require a password or change how often MovKV saves, add the settings you need to the service.
 
 ```yaml
     environment:
+      MOVKV_PASSWORD: ${MOVKV_PASSWORD}  # Nonempty password from .env. Omit this line for open access
       MOVKV_SAVE_INTERVAL: 5             # Seconds after the first change (default 5)
 ```
 
@@ -47,8 +50,11 @@ MovKV logs startup, save failures and unknown commands.
 
 Only the commands below are available. MovKV has no transactions, Lua scripts, Pub/Sub, streams or blocking commands.
 
+If `MOVKV_PASSWORD` is set, log in within 10 seconds with `AUTH password`.
+
 | Command | Result |
 | --- | --- |
+| `AUTH [username] password` | `OK` on success. The only username is `default`. |
 | `CLIENT SETINFO attribute value` | `OK`. MovKV accepts library details without storing them. |
 | `CLIENT SETNAME name` | `OK`. MovKV accepts the name without storing it. |
 | `CONFIG GET parameter [parameter ...]` | Only `databases` is available. Its value is 16. The pattern `*` also matches it. |
@@ -160,7 +166,7 @@ redis-cli ZREVRANGE leaderboard 0 9 WITHSCORES
 - Writing an oversized key or value fails with `ERR key or value too large`.
 - If a write needs more room than is available, it fails with `OOM store is full`. MovKV only evicts expired keys.
 - An oversized request triggers `ERR Protocol error` and closes the connection.
-- With all 32 connections in use, MovKV closes new ones immediately. It drops unreachable clients after about 90 seconds. Other idle connections stay open.
+- With all 32 connections in use, MovKV closes new ones immediately. It drops unreachable clients after about 90 seconds and clients that miss the 10-second login deadline. Other idle connections stay open.
 
 A refused write leaves the old value in place. Commands that update multiple entries apply all their changes together.
 

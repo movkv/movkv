@@ -277,6 +277,9 @@ fixed reply_bound, str_bound
 fixed reply_negative, str_negative
 fixed reply_empty, str_empty
 fixed reply_random, str_random
+fixed reply_locked, str_locked
+fixed reply_denied, str_denied_login
+fixed reply_no_password, str_not_needed
 
 reply_literal:
     read8 C, B
