@@ -262,6 +262,7 @@ fixed reply_nil, str_nil
 fixed reply_pong, str_pong
 fixed reply_arity, str_arity
 fixed reply_integer_error, str_integer
+fixed reply_hash_integer, str_hash_integer
 fixed reply_overflow, str_overflow
 fixed reply_protocol, str_protocol
 fixed reply_limit, str_limit
@@ -270,6 +271,9 @@ fixed reply_syntax, str_syntax
 fixed reply_bad_ttl, str_ttl
 fixed reply_bad_getex, str_ttl_getex
 fixed reply_type, str_type
+fixed reply_float, str_float
+fixed reply_bound, str_bound
+fixed reply_negative, str_negative
 fixed reply_empty, str_empty
 
 reply_literal:

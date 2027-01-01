@@ -64,8 +64,10 @@ scan_type:
     word_is type
     jne reply_syntax
     load_pair A, C, P, -16
-    num E, 1                        // no key has an unknown type
+    num E, ZSET+1                   // no key has an unknown type
     lower_word A
+    cmpi C, 4
+    je scan_collection
     cmpi C, 6
     jne scan_kind
     word_is stri
@@ -75,6 +77,15 @@ scan_type:
     word_is ring
     jne scan_kind
     num E, 0
+    jmp scan_kind
+scan_collection:
+    word_is hash
+    jne scan_zset
+    num E, HASH
+scan_zset:
+    word_is zset
+    jne scan_kind
+    num E, ZSET
 scan_kind:
     store E, M, SCAN_KIND
     jmp scan_option

@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 
 import commands
+import data_types
 import heap
 import protocol
 from common import server
@@ -12,6 +13,7 @@ from results import run
 def fast(arch):
     with server(arch) as port:
         commands.basic(port)
+        commands.names(port)
         protocol.handshake(port)
         protocol.transport(port)
 
@@ -20,7 +22,13 @@ def test_commands(arch):
     with server(arch) as port:
         commands.scanning(port)
         commands.databases(port)
+        commands.strings(port)
         commands.basic(port)
+        commands.names(port)
+        data_types.collections(port)
+        data_types.hashes(port)
+        data_types.sorted_options(port)
+        data_types.rankings(port)
         commands.edges(port)
         commands.expiration(port)
 
