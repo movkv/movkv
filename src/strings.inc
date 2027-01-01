@@ -34,5 +34,6 @@ literal str_hash, "+hash"
 literal str_zset, "+zset"
 literal str_set, "+set"
 literal str_list, "+list"
+literal str_bad_interval, "movkv: MOVKV_SAVE_INTERVAL must be 1 to 2147483647 seconds\n"
 literal str_databases, "*2\r\n$9\r\ndatabases\r\n$2\r\n16"
 .balign 4, 0

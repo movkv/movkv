@@ -441,6 +441,7 @@ shrink_value:
 remove_key:
     invoke first_key
     invoke release
+    changed
     ret
 
 // A points to a range argument. Save the bound at S, using TEMP to

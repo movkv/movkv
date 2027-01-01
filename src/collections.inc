@@ -623,3 +623,73 @@ mark_kind:
     sum V, C
     store32 V, S, VAL_LEN
     ret
+
+// A snapshot is untrusted. Check every boundary before a collection becomes
+// visible to the command paths, which can then walk it without rechecking. Sorted
+// sets must be in order: removing a range closes one gap from its first entry to
+// its last, and would take along any entry that is out of place between them.
+// Names that repeat are not looked for, which would mean comparing every pair of
+// entries. Only the checksum protects from them.
+validate_pairs:
+    reg N, P
+    load P, M, ARGS+32
+    store P, M, ITEMS               // the previous entry, or the first itself
+validate_pair:
+    reg E, N
+    diff E, P
+    cmpi E, PAIR
+    jb load_failed
+    invoke pair_size
+    cmpr V, E
+    ja load_failed
+    load C, M, KIND
+    cmpi C, ZSET
+    je validate_score
+    load D, P, 8
+    if_nonzero D, load_failed
+    cmpi C, HASH
+    je validate_skip
+    load32 D, P, 4                  // sets and lists have no values
+    if_nonzero D, load_failed
+validate_skip:
+    sum P, V
+    jmp validate_next
+validate_score:
+    store P, M, ARG_POS
+    load32 B, P, 0
+    sum B, P
+    plus B, PAIR
+    load32 C, P, 4
+    store B, M, PAYLOAD
+    invoke parse_score
+    load P, M, ARG_POS
+    load N, M, ARGS+48
+    if_zero V, load_failed
+    load D, P, 8
+    cmpr D, V
+    jne load_failed
+    store D, M, RANK
+    load32 D, P, 4
+    cmpr D, C
+    jne load_failed
+    store D, M, PAYLOAD_LEN
+    load A, M, PAYLOAD
+    equal
+    jne load_failed
+    load32 V, P, 0
+    store V, M, FIELD_LEN
+    offset V, P, PAIR
+    store V, M, FIELD
+    reg N, P
+    load P, M, ITEMS
+    invoke sorted_position          // as if inserted into the previous entry alone
+    cmpr P, N
+    jne load_failed
+    store P, M, ITEMS
+    load N, M, ARGS+48
+    invoke pair_size
+    sum P, V
+validate_next:
+    cmpr P, N
+    jb validate_pair
+    ret

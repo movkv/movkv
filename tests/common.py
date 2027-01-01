@@ -5,6 +5,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import uuid
 
 TEST_IMAGE = "movkv-tests"
 LIMIT = 65536  # keys in a full store
@@ -15,6 +16,16 @@ REQUEST = 69632  # bytes in the longest request
 
 def docker(*args):
     return subprocess.check_output(["docker", *args], text=True).strip()
+
+
+@contextlib.contextmanager
+def test_volume():
+    volume = "movkv-test-" + uuid.uuid4().hex
+    docker("volume", "create", volume)
+    try:
+        yield volume
+    finally:
+        docker("volume", "rm", "-f", volume)
 
 
 @contextlib.contextmanager

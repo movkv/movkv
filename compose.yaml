@@ -1,0 +1,14 @@
+services:
+  movkv:
+    image: imelnichenko/movkv
+    read_only: true
+    cap_drop: [ALL]
+    ports:
+      - 127.0.0.1:6379:6379
+    environment:
+      MOVKV_SAVE_INTERVAL: ${MOVKV_SAVE_INTERVAL-5}  # Seconds after the first change (default 5)
+    volumes:
+      - movkv-data:/data
+
+volumes:
+  movkv-data:

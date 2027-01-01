@@ -21,7 +21,13 @@
 .set DEADLINE, 328
 .set EVENT_NEXT, 336
 .set EVENT_END, 344
+.set OFFLINE, 352                   // ms between the snapshot and its load
 .set DIGITS_END, 384
+.set DIRTY, 384                     // 1 if there are changes to save
+.set ARMED, 392                     // 1 if the save timer is running
+.set CHILD, 400                     // pid of the process syncing a snapshot
+.set TIMER, 408                     // timerfd, zero if saving is off
+.set SAVE_DELAY, 416                // struct itimerspec
 .set EVENTS, 448
 .set HEAP_USED, 1024                // bytes of the heap in use, dead or alive
 .set HEAP_LIVE, 1032                // bytes that would remain after compaction
@@ -79,6 +85,10 @@
 .set ITEMS, 1584                    // first entry of the collection, up to ITEM_END
 .set ACTION, 1592                   // range: 0 = list, 1 = pop, 2 = count, 3 = remove,
                                     // 4 = remove the rest
+.set SAVE_TIME, 1640                // Unix time of the last snapshot taken
+.set LAST_SAVE, 1648                // and of the last one saved or loaded, 0 if none
+.set SAVE_FAILED, 1656              // 1 if the last save failed
+.set SAVE_SUM, 1696                 // checksum of a snapshot, for commit only
 .set SLOTS, 1728
 .set KEY_COUNT, 65536
 .set KEY_MAX, 256
@@ -133,15 +143,22 @@
 // Start a pass at 50% slack. Leave extra space for new writes during the pass.
 .set HEAP_SIZE, MEMORY_MAX/2*3+4194304
 .set SCAN_BYTES, 262144
+// Nothing else may share the last page of the heap.
+.set SAVE_BUFFER, (HEAP+HEAP_SIZE+PAGE_MAX-1)/PAGE_MAX*PAGE_MAX
+.set SAVE_BUFFER_SIZE, 32768
+.set SAVE_IOV, SAVE_BUFFER+SAVE_BUFFER_SIZE
+.set SAVE_IOV_SIZE, 4096
+.set SAVE_STACK_END, SAVE_IOV+SAVE_IOV_SIZE+4096
 // Stage an entire multi-field write before replacing a live value. Ranges
 // reuse WORK for a transient index of entry addresses.
-.set WORK, HEAP+HEAP_SIZE
+.set WORK, SAVE_STACK_END
 .set WORK_SIZE, 2*CAPACITY+4096
 .set TEMP, WORK+WORK_SIZE
 .set DECIMAL, TEMP+WORK_SIZE+512
 .set ARENA_SIZE, DECIMAL+CAPACITY+512
 // Values of epoll_event.data that are not a client.
 .set LISTENER_EVENT, 0
+.set TIMER_EVENT, 1
 .set SIGNAL_EVENT, 2
 
 // Enforce the layout even when changing the size limits.
@@ -177,6 +194,7 @@
     num C, 15                       // MADV_NOHUGEPAGE
     sc NR_madvise
     reg P, INITIAL_SP
+    dispatch read_env
     dispatch resolve_clock
     offset V, M, VECTORS
     store V, M, MSG+16
@@ -190,6 +208,7 @@
     store S, M, FRESH
     offset P, M, CLIENTS+CLIENT_COUNT*STRIDE
     store P, M, CLIENTS_END
+    dispatch load_store
 
     num A, 2                        // socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0)
     num B, 2049
@@ -258,6 +277,7 @@ set_option:
     dispatch watch
     cmpi V, 0
     jl fatal
+    dispatch start_saving
     address B, str_ready
     dispatch complain
 
@@ -265,6 +285,11 @@ set_option:
 // batch and only its own event closes it, so no entry outlives its client.
 // Never keep pointers into a second client's buffers across events.
 poll:
+    load V, M, DIRTY
+    load C, M, ARMED
+    cmpr V, C
+    jbe poll_heap
+    dispatch arm_timer
 poll_heap:
     load V, M, SCAN
     if_nonzero V, poll_compact
@@ -312,6 +337,8 @@ take_event:
     num NOW, 0                      // sampled on demand by clock
     cmpi H, SIGNAL_EVENT
     je shutdown
+    cmpi H, TIMER_EVENT
+    je timer_fired
     jb new_client
     load V, H, TX_LEFT
     if_nonzero V, send_pending
@@ -495,6 +522,8 @@ register_client:
     cmpi V, 0
     jge wait_event
 disconnect:
+    // A process that saves a snapshot has a copy of this socket. Until it exits,
+    // closing alone would neither end the events nor tell the client.
     load C, H, FD
     num B, 2                        // EPOLL_CTL_DEL
     dispatch watch
@@ -523,28 +552,13 @@ watch:
 no_port:
     address B, str_no_port
     jmp die
-shutdown:
-exit_ok:
-    num A, 0
-    sc NR_exit
-
-die:
-    dispatch complain
-    jmp fatal
-// Print the literal at B on standard error.
-complain:
-    read8 C, B
-    plus B, 1
-    num A, 2
-    sc NR_write
-    ret
-
 fatal:
     num A, 1
     sc NR_exit
 
     copy_routine
 #include "strings.inc"
+#include "env.inc"
 #include "vdso.inc"
 #include "resp.inc"
 #include "heap.inc"
@@ -555,6 +569,7 @@ fatal:
 #include "sets.inc"
 #include "lists.inc"
 #include "scan.inc"
+#include "persist.inc"
 #if defined(__aarch64__)
     .ltorg                          // include command literals in the ELF segment
 #endif
