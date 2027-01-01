@@ -259,6 +259,7 @@ bulk_end:
 .endm
 fixed reply_ok, str_ok
 fixed reply_nil, str_nil
+fixed reply_nil_array, str_nil_array
 fixed reply_pong, str_pong
 fixed reply_arity, str_arity
 fixed reply_integer_error, str_integer
@@ -275,6 +276,7 @@ fixed reply_float, str_float
 fixed reply_bound, str_bound
 fixed reply_negative, str_negative
 fixed reply_empty, str_empty
+fixed reply_random, str_random
 
 reply_literal:
     read8 C, B

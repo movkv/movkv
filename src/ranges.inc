@@ -1,4 +1,8 @@
-// Whole hashes and sorted set ranges share the same RESP array emitter.
+// Whole hashes and sets and the ranges of sorted sets and lists share the same RESP array emitter.
+set_members:
+    num E, 0
+    num F, SET
+    jmp whole_collection
 hash_keys:
     num E, 0
     jmp hash_entries
@@ -47,11 +51,17 @@ pop:
     load V, M, ARGC
     cmpi V, 2
     jl reply_arity
-    je read_range
+    je pop_one
     cmpi V, 3
     jne reply_syntax
     invoke count_argument
     if_nonzero C, reply_negative
+    jmp read_range
+pop_one:
+    cmpi E, LIST
+    jne read_range
+    num V, 3
+    store V, M, SCORES
     jmp read_range
 // Read the second argument into TAKE. C = 0 on success, 1 if it is not a count.
 count_argument:
@@ -243,13 +253,15 @@ range_empty:
     load V, M, ACTION
     cmpi V, 2
     jb reply_empty
+    cmpi V, 4
+    je trim_all
     num V, 0
     jmp reply_number
 read_range:
     invoke open_collection
     cmpi V, 0
     jl reply_type
-    je range_empty
+    je range_missing
     // Index variable-length entries once for both traversal directions.
     offset F, M, WORK
 range_index:
@@ -326,6 +338,8 @@ range_action:
     if_zero V, range_list
     cmpi V, 2
     je range_total
+    cmpi V, 4
+    je trim_range
     // Entries in a range are adjacent. Find the lowest and the highest.
     reg P, A
     load V, M, REVERSED
@@ -366,6 +380,8 @@ range_forward:
     sum P, A
     reg V, N
     load C, M, SCORES
+    cmpi C, 3
+    je range_entry
     cmpi C, 1
     jne range_header
     lshift V, 1

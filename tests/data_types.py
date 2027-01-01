@@ -1,8 +1,8 @@
-"""Hashes and sorted sets."""
+"""Hashes, sets, lists and sorted sets."""
 import random
 import time
 
-from common import LARGEST, check, connect, error, frame, receive, request
+from common import LARGEST, check, connect, error, frame, receive, request, scan
 
 
 def collections(port):
@@ -206,6 +206,297 @@ def hashes(port):
             check(c, b":%d" % len(model), "HLEN", "h")
         assert refused > 50, "the hash never reached its limit"
         check(c, b":%d" % bool(model), "DEL", "h")
+
+
+def sets(port):
+    wrong = b"-WRONGTYPE Operation against a key holding the wrong kind of value"
+    full = b"-ERR key or value too large"
+    with connect(port) as c:
+        # Who is online.
+        check(c, b":2", "SADD", "online", "user:1", "user:2")
+        check(c, b":1", "SREM", "online", "user:1")
+        check(c, b":1", "SISMEMBER", "online", "user:2")
+        check(c, b":0", "SISMEMBER", "online", "user:1")
+        check(c, [b"$user:2"], "SMEMBERS", "online")
+        check(c, b":1", "SCARD", "online")
+        check(c, b"+set", "TYPE", "online")
+        check(c, b"$user:2", "SPOP", "online")
+        check(c, None, "SPOP", "online")
+        check(c, b"+none", "TYPE", "online")
+
+        # Changes keep the expiration, until the last member deletes the key.
+        check(c, b":4", "sAdd", "s", "a", "b", "a", "", b"\0\xff", "b")
+        check(c, [b"$a", b"$b", b"$", b"$\0\xff"], "SMEMBERS", "s")
+        check(c, b":0", "SADD", "s", "", "a")
+        check(c, b":1", "EXPIRE", "s", 60)
+        check(c, b":1", "SADD", "s", "a", "c")
+        check(c, b":2", "SREM", "s", "b", "no", "b", "")
+        check(c, b":0", "SREM", "s", "no")
+        popped = request(c, "SPOP", "s", 1)
+        assert len(popped) == 1 and popped[0] in (b"$a", b"$c", b"$\0\xff")
+        assert 50 < int(request(c, "TTL", "s")[1:]) <= 60
+        left = request(c, "SMEMBERS", "s")
+        assert sorted(left + popped) == [b"$\0\xff", b"$a", b"$c"]
+        check(c, [], "SPOP", "s", 0)
+        check(c, b":2", "SREM", "s", *(m[1:] for m in left))
+        check(c, b":0", "EXISTS", "s")
+        check(c, b":1", "SADD", "s", "a")
+        check(c, b":-1", "TTL", "s")
+        check(c, [b"$a"], "SPOP", "s", 2**63 - 1)
+
+        long = bytes(range(256)) + b"!"  # longer than any key
+        for key in ("no", long):
+            for command, want in [(("SMEMBERS",), []), (("SCARD",), b":0"), (("SISMEMBER", "a"), b":0"),
+                                  (("SREM", "a"), b":0"), (("SPOP",), None), (("SPOP", 3), [])]:
+                check(c, want, command[0], key, *command[1:])
+        check(c, full, "SADD", long, "a")
+        check(c, b"+OK", "SET", "string", "x")
+        check(c, b":1", "HSET", "hash", "a", "")
+        check(c, b":1", "ZADD", "zset", 1, "a")
+        check(c, b":1", "SADD", "s", "a")
+        for key in ("string", "hash", "zset"):
+            for command in [("SADD", "b"), ("SREM", "a"), ("SMEMBERS",), ("SCARD",), ("SISMEMBER", "a"),
+                            ("SPOP",), ("SPOP", 0), ("SPOP", 2)]:
+                check(c, wrong, command[0], key, *command[1:])
+        for args in [("GET",), ("INCR",), ("STRLEN",), ("GETDEL",), ("HGET", "a"), ("HSET", "a", 1),
+                     ("HDEL", "a"), ("HGETALL",), ("HLEN",), ("ZADD", 1, "a"), ("ZSCORE", "a"),
+                     ("ZPOPMIN",), ("ZRANGE", 0, -1)]:
+            check(c, wrong, args[0], "s", *args[1:])
+        assert scan(c, "TYPE", "set") == scan(c, "TYPE", "SeT") == [b"s"]
+        assert b"s" not in scan(c, "TYPE", "hash") + scan(c, "TYPE", "sex") + scan(c, "TYPE", "sett")
+        for count in (-1, "x", "", 2**63):
+            check(c, b"-ERR value is out of range, must be positive", "SPOP", "s", count)
+        check(c, b"-ERR syntax error", "SPOP", "s", 1, 2)
+        for args in [("SADD", "s"), ("SREM", "s"), ("SMEMBERS", "s", "a"), ("SISMEMBER", "s"),
+                     ("SISMEMBER", "s", "a", "b"), ("SCARD",), ("SPOP",)]:
+            check(c, b"-ERR wrong number of arguments", *args)
+        check(c, [b"$a"], "SMEMBERS", "s")
+        check(c, b":4", "DEL", "string", "hash", "zset", "s")
+
+        # One member of exactly 64 KiB, with its header. Popping must copy it, because
+        # the next command reuses its memory.
+        check(c, full, "SADD", "s", LARGEST[:-15])
+        check(c, b":1", "SADD", "s", LARGEST[:-16])
+        check(c, full, "SADD", "s", "x")
+        c[0].sendall(frame("SPOP", "s") + frame("SADD", "s", b"z" * 65520) + frame("SPOP", "s", 1))
+        assert [receive(c[1]) for _ in range(3)] == [b"$" + LARGEST[:-16], b":1", [b"$" + b"z" * 65520]]
+
+        # As many short members as fit, popped in parts.
+        every = {b"$%d" % i for i in range(3200)}
+        for i in range(0, 3200, 10):
+            check(c, b":10", "SADD", "s", *range(i, i + 10))
+        assert set(request(c, "SMEMBERS", "s")) == every
+        seen = []
+        for count in (1, 7, 1500, 0, 1000, 5000):
+            part = request(c, "SPOP", "s", count)
+            assert len(part) == min(count, 3200 - len(seen))
+            seen += part
+            check(c, b":%d" % (3200 - len(seen)), "SCARD", "s")
+        assert len(seen) == 3200 and set(seen) == every
+        assert seen[:3] != [b"$0", b"$1", b"$2"]
+
+        # Every member is equally likely. 1,500 draws make 150 for each, and the limits are
+        # more than six standard deviations away.
+        for count in ((), (3,)):
+            drawn = []
+            requests = (frame("SADD", "s", *range(10)) + frame("SPOP", "s", *count)) * 1500
+            c[0].sendall(requests + frame("DEL", "s"))
+            for _ in range(1500):
+                receive(c[1])
+                reply = receive(c[1])
+                drawn += reply if count else [reply]
+            check_all = {m: drawn.count(m) for m in set(drawn)}
+            want = len(drawn) / 10
+            assert len(check_all) == 10 and all(want * 0.5 < n < want * 1.5 for n in check_all.values()), check_all
+            assert receive(c[1]) == b":1"
+
+        # Random changes against a model, with strings around to show misplaced bytes.
+        rng, model, strings, refused = random.Random(29), set(), {}, 0
+        for step in range(4000):
+            op = rng.choices(("SADD", "SREM", "SPOP", "SISMEMBER", "SCARD", "SET"), (9, 3, 1, 2, 1, 3))[0]
+            some = [b"%d:" % n + bytes([n]) * (n * n * 3) for n in rng.choices(range(50), k=rng.randint(1, 5))]
+            if op == "SET":
+                key = "str%d" % rng.randrange(5)
+                strings[key] = rng.randbytes(rng.choice((0, 60, 3000, 40000)))
+                check(c, b"+OK", "SET", key, strings[key])
+            elif op == "SADD":
+                new = model | set(some)
+                if sum(16 + len(m) for m in new) > 65536:
+                    new, want, refused = model, full, refused + 1
+                else:
+                    want = b":%d" % (len(new) - len(model))
+                check(c, want, "SADD", "s", *some)
+                model = new
+            elif op == "SREM":
+                check(c, b":%d" % len(model & set(some)), "SREM", "s", *some)
+                model = model - set(some)
+            elif op == "SPOP":
+                count = rng.randint(0, 6)
+                gone = {m[1:] for m in request(c, "SPOP", "s", count)}
+                assert gone <= model and len(gone) == min(count, len(model))
+                model = model - gone
+            elif op == "SCARD":
+                check(c, b":%d" % len(model), "SCARD", "s")
+            else:
+                check(c, b":%d" % (some[0] in model), "SISMEMBER", "s", some[0])
+            if step % 20 == 0:
+                assert sorted(request(c, "SMEMBERS", "s")) == sorted(b"$" + m for m in model)
+                for key, value in strings.items():
+                    check(c, b"$" + value, "GET", key)
+        assert refused > 50, "the set never reached its limit"
+        request(c, "DEL", "s", *strings)
+
+
+def lists(port):
+    wrong = b"-WRONGTYPE Operation against a key holding the wrong kind of value"
+    full, number = b"-ERR key or value too large", b"-ERR value is not an integer or out of range"
+    with connect(port) as c:
+        # A queue: the first job in is the first one out.
+        check(c, b":1", "RPUSH", "jobs", "job:1")
+        check(c, b":3", "RPUSH", "jobs", "job:2", "job:3")
+        check(c, b"+list", "TYPE", "jobs")
+        check(c, b"$job:1", "LPOP", "jobs")
+        check(c, [b"$job:2", b"$job:3"], "LRANGE", "jobs", 0, -1)
+        check(c, [b"$job:2", b"$job:3"], "LPOP", "jobs", 10)
+        check(c, None, "LPOP", "jobs")
+        check(c, b"+none", "TYPE", "jobs")
+        # The latest events: push to the front and keep three.
+        for i in range(6):
+            check(c, b":%d" % min(i + 1, 4), "LPUSH", "events", i)
+            check(c, b"+OK", "LTRIM", "events", 0, 2)
+        check(c, [b"$5", b"$4", b"$3"], "LRANGE", "events", 0, 9)
+        check(c, b":1", "DEL", "events")
+
+        # Elements can repeat, be empty or hold any bytes. Changes keep the
+        # expiration, until the last element deletes the key.
+        check(c, b":4", "lPush", "l", "a", "", b"\0\xff", "a")
+        check(c, b":1", "EXPIRE", "l", 60)
+        check(c, b":6", "RPUSH", "l", "b", "a")
+        check(c, [b"$a", b"$\0\xff", b"$", b"$a", b"$b", b"$a"], "LRANGE", "l", 0, -1)
+        check(c, b":6", "LLEN", "l")
+        check(c, [b"$a", b"$b"], "RPOP", "l", 2)
+        check(c, b"$a", "RPOP", "l")
+        check(c, [b"$a"], "LPOP", "l", 1)
+        check(c, [], "LPOP", "l", 0)
+        check(c, [], "RPOP", "l", 0)
+        check(c, b"+OK", "LTRIM", "l", 0, 0)
+        assert 50 < int(request(c, "TTL", "l")[1:]) <= 60
+        check(c, [b"$\0\xff"], "RPOP", "l", 2**63 - 1)
+        check(c, b":0", "EXISTS", "l")
+        check(c, b":1", "RPUSH", "l", "a")
+        check(c, b":-1", "TTL", "l")
+
+        # Ranges that reach past either end, and trims that leave nothing.
+        for start, stop in [(0, -1), (1, 3), (-3, -2), (-99, 99), (2, 2), (3, 2), (5, 9), (-1, 0),
+                            (0, -6), (-2**63, 2**63 - 1), (2**63 - 1, -2**63)]:
+            check(c, b"+OK", "LTRIM", "l", 1, 0)
+            check(c, b":0", "EXISTS", "l")
+            check(c, b":5", "RPUSH", "l", *"abcde")
+            first, last = (max(i + 5, 0) if i < 0 else i for i in (start, stop))
+            want = [] if stop < -5 else [b"$" + x.encode() for x in "abcde"[first:last + 1]]
+            check(c, want, "LRANGE", "l", start, stop)
+            check(c, b"+OK", "LTRIM", "l", start, stop)
+            check(c, want, "LRANGE", "l", 0, -1)
+            check(c, b":%d" % bool(want), "EXISTS", "l")
+
+        long = bytes(range(256)) + b"!"  # longer than any key
+        for key in ("no", long):
+            for command, want in [(("LRANGE", 0, -1), []), (("LLEN",), b":0"), (("LTRIM", 0, 1), b"+OK"),
+                                  (("LPOP",), None), (("RPOP",), None), (("LPOP", 3), b"*-1"),
+                                  (("RPOP", 0), b"*-1")]:
+                check(c, want, command[0], key, *command[1:])
+        check(c, full, "LPUSH", long, "a")
+        check(c, full, "RPUSH", long, "a")
+        check(c, b"+OK", "SET", "string", "x")
+        check(c, b":1", "HSET", "hash", "a", "")
+        check(c, b":1", "ZADD", "zset", 1, "a")
+        check(c, b":1", "SADD", "set", "a")
+        check(c, b"+OK", "LTRIM", "l", 1, 0)
+        check(c, b":1", "RPUSH", "l", "a")
+        for key in ("string", "hash", "zset", "set"):
+            for command in [("LPUSH", "b"), ("RPUSH", "a"), ("LRANGE", 0, -1), ("LLEN",), ("LTRIM", 1, 0),
+                            ("LPOP",), ("RPOP", 0), ("LPOP", 2)]:
+                check(c, wrong, command[0], key, *command[1:])
+        for args in [("GET",), ("INCR",), ("STRLEN",), ("GETDEL",), ("HGET", "a"), ("HSET", "a", 1),
+                     ("HGETALL",), ("SADD", "a"), ("SREM", "a"), ("SMEMBERS",), ("SCARD",), ("SPOP",),
+                     ("ZADD", 1, "a"), ("ZPOPMIN",), ("ZRANGE", 0, -1)]:
+            check(c, wrong, args[0], "l", *args[1:])
+        assert scan(c, "TYPE", "list") == scan(c, "TYPE", "LiSt") == [b"l"]
+        assert b"l" not in scan(c, "TYPE", "set") + scan(c, "TYPE", "zset") + scan(c, "TYPE", "lisp")
+        for name in ("LPOP", "RPOP"):
+            for count in (-1, "x", "", 2**63):
+                check(c, b"-ERR value is out of range, must be positive", name, "l", count)
+        for name in ("LRANGE", "LTRIM"):
+            for bounds in [("x", 1), (0, ""), (0, 2**63), ("(1", 2)]:
+                for key in ("l", "no", "string"):
+                    check(c, number, name, key, *bounds)
+        for args in [("LPUSH", "l"), ("RPUSH", "l"), ("LPOP",), ("LPOP", "l", 1, 2), ("RPOP", "l", 1, 2),
+                     ("LLEN",), ("LLEN", "l", 1), ("LRANGE", "l", 0), ("LRANGE", "l", 0, -1, "REV"),
+                     ("LTRIM", "l", 0), ("LTRIM", "l", 0, 1, 2)]:
+            check(c, b"-ERR wrong number of arguments", *args)
+        check(c, [b"$a"], "LRANGE", "l", 0, -1)
+        check(c, b":5", "DEL", "string", "hash", "zset", "set", "l")
+
+        # One element of exactly 64 KiB, with its header. Popping must copy it, because
+        # the next command reuses its memory.
+        for push, pop in (("LPUSH", "RPOP"), ("RPUSH", "LPOP")):
+            check(c, full, push, "l", LARGEST[:-15])
+            check(c, b":1", push, "l", LARGEST[:-16])
+            check(c, full, push, "l", "")
+            c[0].sendall(frame(pop, "l") + frame(push, "l", b"z" * 65520) + frame(pop, "l", 1))
+            assert [receive(c[1]) for _ in range(3)] == [b"$" + LARGEST[:-16], b":1", [b"$" + b"z" * 65520]]
+
+        # As many short elements as fit go through a queue in order.
+        every = [b"$%d" % i for i in range(3200)]
+        for i in range(0, 3200, 10):
+            check(c, b":%d" % (i + 10), "RPUSH", "l", *range(i, i + 10))
+        check(c, every, "LRANGE", "l", 0, -1)
+        check(c, every[:7], "LPOP", "l", 7)
+        check(c, every[:-6:-1], "RPOP", "l", 5)
+        check(c, b"+OK", "LTRIM", "l", 1000, -1001)
+        check(c, every[1007:-1005], "LRANGE", "l", 0, -1)
+        check(c, every[1007:-1005], "LPOP", "l", 5000)
+        check(c, b":0", "EXISTS", "l")
+
+        # Random changes against a model, with strings around to show misplaced bytes.
+        rng, model, strings, refused = random.Random(31), [], {}, 0
+        for step in range(5000):
+            op = rng.choices(("LPUSH", "RPUSH", "LPOP", "RPOP", "LTRIM", "LRANGE", "LLEN", "SET"),
+                             (6, 6, 3, 3, 0.3, 2, 1, 3))[0]
+            a, b = (rng.randint(-len(model) - 2, len(model) + 2) for _ in range(2))
+            part = [x for i, x in enumerate(model) if (a + len(model) if a < 0 else a) <= i
+                    <= (b + len(model) if b < 0 else b)]
+            if op == "SET":
+                key = "str%d" % rng.randrange(5)
+                strings[key] = rng.randbytes(rng.choice((0, 60, 3000, 40000)))
+                check(c, b"+OK", "SET", key, strings[key])
+            elif op.endswith("PUSH"):
+                some = [rng.randbytes(rng.choice((0, 1, 9, 300, 5000))) for _ in range(rng.randint(1, 5))]
+                new = some[::-1] + model if op == "LPUSH" else model + some
+                if sum(16 + len(x) for x in new) > 65536:
+                    new, want, refused = model, full, refused + 1
+                else:
+                    want = b":%d" % len(new)
+                check(c, want, op, "l", *some)
+                model = new
+            elif op.endswith("POP"):
+                count = rng.randint(0, 6)
+                gone = model[:count] if op == "LPOP" else model[::-1][:count]
+                check(c, [b"$" + x for x in gone] if model else b"*-1", op, "l", count)
+                model = model[len(gone):] if op == "LPOP" else model[:len(model) - len(gone)]
+            elif op == "LTRIM":
+                check(c, b"+OK", op, "l", a, b)
+                model = part
+            elif op == "LRANGE":
+                check(c, [b"$" + x for x in part], op, "l", a, b)
+            else:
+                check(c, b":%d" % len(model), op, "l")
+            if step % 20 == 0:
+                check(c, [b"$" + x for x in model], "LRANGE", "l", 0, -1)
+                for key, value in strings.items():
+                    check(c, b"$" + value, "GET", key)
+        assert refused > 50, "the list never reached its limit"
+        request(c, "DEL", "l", *strings)
 
 
 def sorted_options(port):

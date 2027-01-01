@@ -34,6 +34,17 @@ RUN llvm-readelf -h -l movkv.elf > headers.txt
 FROM scratch AS inspect
 COPY --from=headers /work/headers.txt /
 
+# Only the SPOP fault tests use this executable. It never enters the archive.
+FROM compile AS test-build
+COPY tests/getrandom.inc src/
+RUN clang-23 @compile.rsp -DTEST_GETRANDOM && \
+    llvm-objcopy -j .text -O binary server.o movkv
+
+FROM scratch AS test-random
+COPY --from=test-build --chmod=0555 /work/movkv /movkv
+USER 65534:65534
+CMD ["/movkv"]
+
 FROM --platform=$BUILDPLATFORM packager AS pack
 COPY docker/pack.py ./
 COPY --from=elf /movkv.elf out/

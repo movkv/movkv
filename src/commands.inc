@@ -296,6 +296,11 @@ reclaim:
     command hvals, hash_values
     command incr, increment
     command incrby, increment_by
+    command llen, list_length
+    command lpop, list_pop_left
+    command lpush, list_push_left
+    command lrange, list_range
+    command ltrim, list_trim
     command mget, multi_get
     command mset, multi_set
     command persist, persist
@@ -303,9 +308,17 @@ reclaim:
     command ping, ping
     command pttl, pttl
     command quit, quit
+    command rpop, list_pop_right
+    command rpush, list_push_right
+    command sadd, set_add
     command scan, scan
+    command scard, set_card
     command select, select
     command set, set_value
+    command sismember, set_contains
+    command smembers, set_members
+    command spop, set_pop
+    command srem, set_remove
     command strlen, string_length
     command ttl, ttl
     command type, key_type
@@ -564,6 +577,12 @@ key_type:
     address B, str_hash
     je reply_literal
     address B, str_zset
+    cmpi V, ZSET
+    je reply_literal
+    address B, str_set
+    cmpi V, SET
+    je reply_literal
+    address B, str_list
     jmp reply_literal
 
 // Convert a positive duration V into a monotonic deadline. N is 1000
