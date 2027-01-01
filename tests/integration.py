@@ -12,6 +12,7 @@ import memory
 import monitoring
 import persistence
 import protocol
+import redis
 from common import server
 from results import run
 
@@ -51,6 +52,13 @@ def test_protocol(arch):
     protocol.restarts(arch)
 
 
+def test_redis(arch):
+    with server(arch) as port:
+        redis.compare_redis(port)
+        redis.cli(port)
+        redis.tools(port)
+
+
 def test_heap(arch):
     with server(arch) as port:
         heap.compaction(port)
@@ -87,6 +95,7 @@ def test_persistence(arch):
 SUITES = {
     "commands": test_commands,
     "protocol": test_protocol,
+    "redis": test_redis,
     "heap": test_heap,
     "monitoring": test_monitoring,
     "auth": test_auth,

@@ -1,0 +1,49 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and test MovKV
+        run: make test
+
+      - name: Save build and test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: movkv-linux-${{ matrix.arch }}
+          path: |
+            dist/${{ matrix.arch }}/movkv.elf
+            dist/${{ matrix.arch }}/movkv-${{ matrix.arch }}.tar.gz
+            dist/${{ matrix.arch }}/size.json
+            dist/${{ matrix.arch }}/tests/test.log
+            dist/${{ matrix.arch }}/tests/test.xml
+          retention-days: 7

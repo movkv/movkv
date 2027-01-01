@@ -241,7 +241,7 @@ A `GET` follows the hash index to a slot that points to the key and value in the
 - **Safe snapshots.** Requests wait while MovKV writes the temporary file. A child process then adds a checksum, syncs the file and renames it to `/data/movkv.db`. On shutdown the server completes these steps itself. If the checksum is missing or invalid at startup, the server refuses to start and leaves the file alone.
 - **A fast clock.** The time comes from the kernel's vDSO, without a system call. If the vDSO is missing, the server falls back to `clock_gettime`.
 
-See [Building MovKV](docker/README.md). Run `make test` to test the host architecture or `make test-both` for both targets.
+See [Building MovKV](docker/README.md) and [Tests](tests/README.md).
 
 ## License
 

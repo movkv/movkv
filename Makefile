@@ -84,7 +84,7 @@ test-image:
 test-random-image:
 	$(BAKE) test-random
 
-SUITES = integration fast commands protocol auth heap memory monitoring persistence random
+SUITES = integration fast commands protocol auth heap memory monitoring persistence random redis
 .PHONY: $(addprefix test-,$(SUITES))
 test test-random test-integration: test-random-image
 test $(addprefix test-,$(SUITES)): load test-image
