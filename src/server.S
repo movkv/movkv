@@ -50,7 +50,8 @@
 .set RANGE_START, 1296
 .set RANGE_STOP, 1304
 .set REVERSED, 1312
-.set SCORES, 1320                   // 0 = names, 1 = with scores or values, 2 = values
+.set SCORES, 1320                   // 0 = names, 1 = with scores or values, 2 = values,
+                                    // 3 = a single name without an array
 .set BULK_PTR, 1328
 .set BULK_LEN, 1336
 .set CONDITION, 1344               // 1 = NX, 2 = XX
@@ -76,7 +77,8 @@
 .set NEW_KEYS, 1568                 // slots that MSET needs
 .set AMOUNT, 1576
 .set ITEMS, 1584                    // first entry of the collection, up to ITEM_END
-.set ACTION, 1592                   // range: 0 = list, 1 = pop, 2 = count, 3 = remove
+.set ACTION, 1592                   // range: 0 = list, 1 = pop, 2 = count, 3 = remove,
+                                    // 4 = remove the rest
 .set SLOTS, 1728
 .set KEY_COUNT, 65536
 .set KEY_MAX, 256
@@ -90,6 +92,8 @@
 .set VAL_LEN, 8                     // low 24 bits length, high byte type
 .set HASH, 1
 .set ZSET, 2
+.set SET, 3
+.set LIST, 4
 .set PAIR, 16                       // name length, payload length, score rank
 .set NEXT, 12                       // 32-bit arena offset, 0 ends a chain
 .set EXPIRY, 16                     // absolute monotonic ms, zero for persistent
@@ -548,6 +552,8 @@ fatal:
 #include "collections.inc"
 #include "scores.inc"
 #include "ranges.inc"
+#include "sets.inc"
+#include "lists.inc"
 #include "scan.inc"
 #if defined(__aarch64__)
     .ltorg                          // include command literals in the ELF segment

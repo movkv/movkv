@@ -129,6 +129,9 @@ get_payload:
     payload_of P, B, C
     jmp reply_bulk
 
+set_contains:
+    num E, SET
+    jmp field_exists
 hash_exists:
     num E, HASH
 field_exists:
@@ -140,6 +143,12 @@ field_exists:
 
 z_card:
     num E, ZSET
+    jmp collection_length
+set_card:
+    num E, SET
+    jmp collection_length
+list_length:
+    num E, LIST
     jmp collection_length
 hash_length:
     num E, HASH
@@ -270,6 +279,18 @@ z_increment:
     num D, 0
     num F, 1                        // like ZADD INCR, but without options
     jmp edit_start
+set_add:
+    num V, SET
+add_names:
+    load C, M, ARGC
+    cmpi C, 3
+    jb reply_arity
+    num D, 0
+    store D, M, PAYLOAD_LEN
+    jmp edit_pairs
+set_remove:
+    num V, SET
+    jmp remove_names
 hash_delete:
     num V, HASH
     jmp remove_names
@@ -298,6 +319,8 @@ edit_start:
     store N, M, ARG_END
     plus P, 32
     if_nonzero D, edit_begin
+    cmpi V, SET                     // or a list
+    jae edit_begin
     cmpi V, HASH
     je check_pairs
     if_nonzero F, check_pairs
@@ -411,6 +434,8 @@ edit_next:
     load V, M, REMOVING
     if_nonzero V, edit_field
     load V, M, KIND
+    cmpi V, SET
+    jae edit_field
     cmpi V, HASH
     je hash_pair
     // ZADD gives the score first, HSET gives the field first.
@@ -435,6 +460,9 @@ edit_field:
     store C, M, FIELD_LEN
     offset P, M, WORK
     load N, M, ITEM_END
+    load V, M, KIND
+    cmpi V, LIST
+    je push_entry
     invoke find_field
     cmpr P, N
     je edit_missing
@@ -443,6 +471,8 @@ edit_field:
     load V, M, KIND
     cmpi V, HASH
     je erase_field
+    cmpi V, SET
+    je edit_advance
     load V, M, CONDITION
     cmpi V, 1
     je edit_advance
@@ -569,6 +599,9 @@ remove_collection:
 edit_result:
     load V, M, INCREMENTING
     if_nonzero V, incremented_score
+    load V, M, KIND
+    cmpi V, LIST
+    je push_length
     load V, M, MODIFIED
     jmp reply_number
 incremented_score:

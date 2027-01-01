@@ -1,7 +1,9 @@
 """Docker fixtures, RESP2 client and assertions shared by the test suites."""
 import contextlib
+import json
 import socket
 import subprocess
+import tempfile
 import time
 
 TEST_IMAGE = "movkv-tests"
@@ -99,6 +101,16 @@ def wait_for(read, done):
             return value
         time.sleep(0.1)
     raise AssertionError(value)
+
+
+@contextlib.contextmanager
+def fail_syscall(name, code, args=()):
+    profile = {"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [
+        {"names": [name], "action": "SCMP_ACT_ERRNO", "errnoRet": code, "args": args}]}
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
+        json.dump(profile, file)
+        file.flush()
+        yield ["--security-opt", "seccomp=" + file.name]
 
 
 def scan(c, *options):

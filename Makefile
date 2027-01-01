@@ -75,12 +75,16 @@ TEST_RUNNER = docker run --rm --init --network=host \
 	-v "$(CURDIR)/tests:/work/tests:ro" -v "$(CURDIR)/$(DIST)/tests:/reports" \
 	movkv-tests python3
 
-.PHONY: test-image test test-both
+.PHONY: test-image test-random-image test test-both
 test-image:
 	$(BAKE) test-image
 
-SUITES = integration fast commands protocol heap
+test-random-image:
+	$(BAKE) test-random
+
+SUITES = integration fast commands protocol heap random
 .PHONY: $(addprefix test-,$(SUITES))
+test test-random test-integration: test-random-image
 test $(addprefix test-,$(SUITES)): load test-image
 	@mkdir -p $(DIST)/tests
 	$(TEST_RUNNER) tests/integration.py $(ARCH) $(patsubst test-%,%,$@) \

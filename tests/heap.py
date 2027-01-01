@@ -3,7 +3,7 @@ import random
 import threading
 import time
 
-from common import LARGEST, LIMIT, check, connect, frame, receive, request, scan
+from common import LARGEST, LIMIT, MEMORY_MAX, check, connect, frame, receive, request, scan
 
 
 def compaction(port):
@@ -176,3 +176,63 @@ def capacity(port):
         time.sleep(1.1)
         check(c, b":1", "INCR", "future")
         check(c, None, "GET", 3)
+
+
+def memory_limit(port):
+    # Each numeric key costs 16 bytes including the header and alignment.
+    # The 4,095 longest values leave exactly 16 bytes for "small".
+    count = MEMORY_MAX // (len(LARGEST) + 16)
+    with connect(port) as c:
+        for i in range(count):
+            check(c, b"+OK", "SET", i, LARGEST)
+        check(c, b"+OK", "SET", "small", "old")
+        for args in (("SET", "more", ""), ("SET", "small", LARGEST)):
+            assert request(c, *args) == b"-OOM store is full"
+        check(c, None, "GET", "more")
+        check(c, b"$old", "GET", "small")
+        check(c, b"+OK", "SET", 5, LARGEST[::-1])
+        check(c, b"$" + LARGEST[::-1], "GET", 5)
+        # Make room for the sorted set but not both 30,000-byte values.
+        check(c, b"+OK", "SET", 0, LARGEST[:32768])
+        check(c, b":3", "ZADD", "queue", 1, "a", 2, "b", 3, "c")
+        # MSET needs room for its final state only, whatever the order of its pairs.
+        check(c, b"-OOM store is full", "MSET", "small", "lost", "a", b"a" * 30000, "b", b"b" * 30000)
+        check(c, [b"$old", None, None], "MGET", "small", "a", "b")
+        check(c, b"+OK", "MSET", "a", b"a" * 60000, 5, "short")
+        check(c, [b"$" + b"a" * 60000, b"$short"], "MGET", "a", 5)
+        check(c, b"-OOM store is full", "MSET", "small", "lost", 5, LARGEST)
+        check(c, b"+OK", "MSET", 5, LARGEST, "a", "")
+        check(c, b"+OK", "MSET", "a", b"a" * 60000, "a", "last")
+        check(c, [b"$last", b"$" + LARGEST, b"$old"], "MGET", "a", 5, "small")
+        check(c, b":1", "DEL", "a")
+        # Deleted, shrunk and expired values make room again.
+        check(c, b":1", "DEL", 6)
+        check(c, b"+OK", "SET", "small", LARGEST)
+        check(c, b"+OK", "SET", 7, "short")
+        check(c, b"+OK", "SET", "soon", LARGEST, "PX", 200)
+        assert request(c, "SET", "more", LARGEST).startswith(b"-OOM")
+        time.sleep(0.3)
+        check(c, b"+OK", "SET", "more", LARGEST)
+        check(c, None, "GET", "soon")
+        # Fill the rest with small keys, then a counter must be refused too.
+        i = 0
+        while request(c, "SET", "f%d" % i, b"x" * 1000) == b"+OK":
+            i += 1
+        while request(c, "SET", "g%d" % i, "") == b"+OK":
+            i += 1
+        assert request(c, "INCR", "counter").startswith(b"-OOM")
+        check(c, [b"$a", b"$1"], "ZPOPMIN", "queue")  # removing works in a full store
+        check(c, b":1", "ZREMRANGEBYRANK", "queue", 0, 0)
+        check(c, [b"$c", b"$3"], "ZRANGE", "queue", 0, -1, "WITHSCORES")
+        while request(c, "SET", "h%d" % i, "") == b"+OK":
+            i += 1
+        assert request(c, "HSET", "hash", "a", "v").startswith(b"-OOM")
+        assert request(c, "HSETNX", "hash", "a", "v").startswith(b"-OOM")
+        assert request(c, "HINCRBY", "hash", "a", 1).startswith(b"-OOM")
+        assert request(c, "ZADD", "scores", 1, "m").startswith(b"-OOM")
+        assert request(c, "SADD", "set", "m").startswith(b"-OOM")
+        assert request(c, "RPUSH", "list", "m").startswith(b"-OOM")
+        check(c, [], "HKEYS", "hash")
+        check(c, [], "ZRANGE", "scores", 0, -1)
+        check(c, None, "GET", "counter")
+        check(c, b"$" + LARGEST, "GET", count - 1)

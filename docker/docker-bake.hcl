@@ -78,3 +78,10 @@ target "inspect" {
   inherits = ["_artifact"]
   target = "inspect"
 }
+
+target "test-random" {
+  inherits = ["_artifact"]
+  target = "test-random"
+  tags = ["movkv-test-random:${ARCH}"]
+  output = ["type=docker"]
+}

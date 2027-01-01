@@ -4,6 +4,7 @@ from pathlib import Path
 
 import commands
 import data_types
+import getrandom
 import heap
 import protocol
 from common import server
@@ -27,6 +28,8 @@ def test_commands(arch):
         commands.names(port)
         data_types.collections(port)
         data_types.hashes(port)
+        data_types.sets(port)
+        data_types.lists(port)
         data_types.sorted_options(port)
         data_types.rankings(port)
         commands.edges(port)
@@ -47,12 +50,15 @@ def test_heap(arch):
         heap.compaction(port)
         heap.churn(port)
         heap.capacity(port)
+    with server(arch) as port:
+        heap.memory_limit(port)
 
 
 SUITES = {
     "commands": test_commands,
     "protocol": test_protocol,
     "heap": test_heap,
+    "random": getrandom.random_source,
 }
 
 

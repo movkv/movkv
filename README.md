@@ -33,6 +33,11 @@ Only the commands below are available. MovKV has no transactions, Lua scripts, P
 | `HVALS key` | All field values, or an empty array. |
 | `INCR key` | Adds 1 to a 64-bit integer and returns the result. A missing key starts at 0. |
 | `INCRBY key amount` | Adds a 64-bit integer and returns the result. A missing key starts at 0. |
+| `LLEN key` | The number of elements, or 0 if the key is missing. |
+| `LPOP key [count]` | Removes elements from the front and returns them. Without a count, one element or nil. |
+| `LPUSH key element [element ...]` | The new length after adding elements to the front one by one. |
+| `LRANGE key start stop` | The elements between two positions, or an empty array. Positions count from 0, or from -1 at the end, and include both ends. |
+| `LTRIM key start stop` | `OK`. Keeps only the elements in this range. If none are left, the key is deleted. |
 | `MGET key [key ...]` | Strings in request order, with nil for missing keys and non-string values. |
 | `MSET key value [key value ...]` | `OK`. Stores all the values or none. The keys do not expire. |
 | `PERSIST key` | 1 if an expiration was removed, otherwise 0. |
@@ -40,12 +45,20 @@ Only the commands below are available. MovKV has no transactions, Lua scripts, P
 | `PING [message]` | `PONG`, or the message. |
 | `PTTL key` | The remaining milliseconds, -1 without expiration, -2 if the key is missing. |
 | `QUIT` | `OK`, then closes the connection. |
+| `RPOP key [count]` | Removes elements from the end and returns them. Without a count, one element or nil. |
+| `RPUSH key element [element ...]` | The new length after adding elements to the end one by one. |
+| `SADD key member [member ...]` | The number of new members. |
 | `SCAN cursor [MATCH pattern] [COUNT count] [TYPE type]` | The next cursor and some of the keys in the selected database. Start with cursor 0 and stop when it comes back. `COUNT` is the number of slots to check, 10 by default and 1,024 at most. Patterns work as in Redis and can have up to 1,024 bytes. |
+| `SCARD key` | The number of members, or 0 if the key is missing. |
 | `SELECT index` | Switches this connection to a database from 0 to 15. New connections start in 0. |
 | `SET key value [NX \| XX] [EX seconds \| PX milliseconds \| KEEPTTL]` | `OK`. `NX` only creates a key and `XX` only replaces one, otherwise the reply is nil. Without `EX`, `PX` or `KEEPTTL`, the key does not expire. |
+| `SISMEMBER key member` | 1 if the set has the member, otherwise 0. |
+| `SMEMBERS key` | All members, or an empty array. |
+| `SPOP key [count]` | Removes random members and returns them. Without a count, one member or nil. |
+| `SREM key member [member ...]` | The number of members removed. Removing the last member deletes the key. |
 | `STRLEN key` | The length of the value in bytes, or 0 if the key is missing. |
 | `TTL key` | The remaining seconds, -1 without expiration, -2 if the key is missing. |
-| `TYPE key` | `string`, `hash`, `zset`, or `none` if the key is missing. |
+| `TYPE key` | `string`, `hash`, `list`, `set`, `zset`, or `none` if the key is missing. |
 | `ZADD key [NX \| XX] [GT \| LT] [CH] [INCR] score member [score member ...]` | Counts new members. `CH` also counts score changes. `INCR` takes one pair and returns the new score or nil if a condition fails. |
 | `ZCARD key` | The number of members, or 0 if the key is missing. |
 | `ZCOUNT key min max` | The number of members in the score range. Prefix a bound with `(` to exclude it. |
@@ -78,6 +91,14 @@ redis-cli SET session updated XX KEEPTTL
 redis-cli HSET profile name Ada city Kyiv
 redis-cli HMGET profile name city
 
+# Queue two jobs and take the oldest one.
+redis-cli RPUSH jobs job:1 job:2
+redis-cli LPOP jobs
+
+# Check whether a user is online.
+redis-cli SADD online user:1 user:2
+redis-cli SISMEMBER online user:2
+
 # Show the top ten players with their scores.
 redis-cli ZADD leaderboard 10 Ada 12.5 Grace
 redis-cli ZREVRANGE leaderboard 0 9 WITHSCORES
@@ -105,11 +126,13 @@ A refused write leaves the old value in place. Commands that update multiple ent
 Each collection occupies one key. The **64 KiB limit** covers its contents and 16 bytes per entry.
 
 - **Hashes** store the field name and value.
+- **Lists and sets** store the element or member. About 2,700 entries of 8 bytes fit in one key.
 - **Sorted sets** store each member and the decimal text of its score.
 
 The **16-argument limit** includes the command name, keys and options.
 
 - `DEL`, `EXISTS` and `MGET` accept up to **15 keys**.
+- `HDEL`, `HMGET`, `LPUSH`, `RPUSH`, `SADD` and `SREM` accept up to **14 fields, elements or members**.
 - `HSET`, `MSET` and plain `ZADD` accept up to **7 pairs**.
 
 Expiration applies to the whole key. Collection updates keep the existing TTL. `MSET` and `SET` replace any type and clear its TTL, unless `SET` has `EX`, `PX` or `KEEPTTL`.
