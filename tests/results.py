@@ -3,6 +3,7 @@ import contextlib
 import io
 import time
 import traceback
+import xml.etree.ElementTree as ET
 
 
 def run(arch, suites, output=None):

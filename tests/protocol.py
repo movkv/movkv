@@ -1,10 +1,12 @@
 """Client handshake, RESP framing, backpressure and connection lifecycle."""
 import contextlib
+import socket
+import struct
 import subprocess
 import time
 
-from common import (TEST_IMAGE, LARGEST, REQUEST, check, connect, docker, frame, receive, request,
-                    wait_for)
+from common import (TEST_IMAGE, LARGEST, REQUEST, check, connect, docker, frame, receive,
+                    report, request, wait_for)
 
 
 def handshake(port):
@@ -152,6 +154,30 @@ def slow_reader(port):
         for i in range(20):
             check(other, b":1", "DEL", "new%d" % i)
         check(other, size, "DBSIZE")
+
+
+def disconnect_during_reply(port):
+    with connect(port) as other:
+        def clients():
+            return int(report(other, "clients")["Clients"]["connected_clients"])
+
+        # Exercise both direct GET and buffered MGET. Read only the start of
+        # the first large response, then reset the socket with data outstanding.
+        for command, prefix in [(("GET", "blob"), b""), (("MGET", "blob", "blob"), b"*2\r\n")]:
+            check(other, b"+OK", "SET", "blob", LARGEST)
+            with connect(port) as slow:
+                slow[0].setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                slow[0].setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                slow[0].sendall(frame(*command) * 192)
+                start = prefix + b"$65536\r\n" + LARGEST[:128]
+                assert slow[1].read(len(start)) == start
+                check(other, b"+PONG", "PING")
+            wait_for(clients, lambda n: n == 1)
+            check(other, b"+OK", "SET", "blob", LARGEST[::-1])
+            with connect(port) as fresh:
+                check(fresh, b"+PONG", "PING")
+                check(fresh, b"$" + LARGEST[::-1], "GET", "blob")
+        check(other, b":1", "DEL", "blob")
 
 
 def batching(port):
