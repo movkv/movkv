@@ -1,8 +1,10 @@
 """Authentication and idle clients."""
+import contextlib
 import subprocess
 import time
 
-from common import LARGEST, LOCKED, check, connect, container_log, error, frame, receive, server
+from common import (LARGEST, LOCKED, check, connect, container_log, error, frame, receive,
+                    report, server, wait_for)
 
 
 def authentication(arch):
@@ -57,3 +59,38 @@ def authentication(arch):
                             timeout=20, capture_output=True)
     assert result.returncode == 1 and b"MOVKV_PASSWORD is empty" in result.stderr, result
     print("authentication OK")
+
+
+def silent_clients(arch):
+    # Clients that never log in must not use up the connections. Without a password, or
+    # after AUTH, a connection can be idle for as long as it likes.
+    with server(arch) as open_port, connect(open_port) as idle, \
+            server(arch, env=["MOVKV_PASSWORD=s"]) as port, connect(port) as c:
+        def connected():
+            return int(report(c, "clients")["Clients"]["connected_clients"])
+
+        check(c, b"+OK", "AUTH", "s")
+        with contextlib.ExitStack() as stack:
+            start = time.monotonic()
+            silent = [stack.enter_context(connect(port)) for _ in range(31)]
+            kept = silent.pop(0)
+            check(kept, b"+OK", "AUTH", "s")
+            check(silent[0], LOCKED, "PING")
+            check(silent[1], b"-WRONGPASS invalid username-password pair or user is disabled.", "AUTH", "x")
+            silent[2][0].sendall(frame("AUTH", "s")[:-3])
+            wait_for(connected, lambda count: count == 32)
+            with connect(port) as extra:
+                assert extra[1].read() == b""
+            while time.monotonic() - start < 9:  # other requests do not change the deadline
+                assert connected() == 32
+                time.sleep(0.01)
+            for conn, stream in silent:
+                assert stream.read() == b""
+            assert 9.5 < time.monotonic() - start < 14
+            wait_for(connected, lambda count: count == 2)
+            for _ in range(30):
+                check(stack.enter_context(connect(port)), b"+OK", "AUTH", "s")
+            assert connected() == 32
+            check(kept, b"+PONG", "PING")
+        check(idle, b"+PONG", "PING")
+    print("silent clients OK")

@@ -87,9 +87,19 @@
 .set ITEMS, 1584                    // first entry of the collection, up to ITEM_END
 .set ACTION, 1592                   // range: 0 = list, 1 = pop, 2 = count, 3 = remove,
                                     // 4 = remove the rest
+// For INFO.
+.set CONNECTED, 1600                // clients now
+.set CONNECTIONS, 1608              // clients since the start
+.set REJECTED, 1616                 // connections closed because of CLIENT_COUNT
+.set COMMANDS, 1624
+.set EXPIRED, 1632
 .set SAVE_TIME, 1640                // Unix time of the last snapshot taken
 .set LAST_SAVE, 1648                // and of the last one saved or loaded, 0 if none
 .set SAVE_FAILED, 1656              // 1 if the last save failed
+.set SECTIONS, 1664
+.set DB_INDEX, 1672
+.set DB_KEYS, 1680
+.set DB_EXPIRES, 1688
 .set SAVE_SUM, 1696                 // checksum of a snapshot, for commit only
 .set LOGIN_DUE, 1704                // no client has to log in before, 0 if none
 .set SLOTS, 1728
@@ -424,6 +434,9 @@ next_frame:
     minus V, INPUT
     store V, H, CURSOR
     dispatch execute
+    load V, M, COMMANDS
+    plus V, 1
+    store V, M, COMMANDS
     load V, H, CLOSING
     if_zero V, next_frame
     jmp flush
@@ -550,6 +563,9 @@ find_client:
     plus H, STRIDE
     cmpr H, N
     jb find_client
+    load V, M, REJECTED
+    plus V, 1
+    store V, M, REJECTED
     reg A, C
     jmp close_fd
 register_client:
@@ -570,6 +586,12 @@ register_client:
     store V, M, LOGIN_DUE
 client_ready:
     load C, H, FD
+    load V, M, CONNECTED
+    plus V, 1
+    store V, M, CONNECTED
+    load V, M, CONNECTIONS
+    plus V, 1
+    store V, M, CONNECTIONS
     num B, 1
     num V, 1
     store V, H, INTEREST
@@ -577,6 +599,9 @@ client_ready:
     cmpi V, 0
     jge wait_event
 disconnect:
+    load V, M, CONNECTED
+    minus V, 1
+    store V, M, CONNECTED
     // A process that saves a snapshot has a copy of this socket. Until it exits,
     // closing alone would neither end the events nor tell the client.
     load C, H, FD
@@ -626,6 +651,7 @@ fatal:
 #include "lists.inc"
 #include "scan.inc"
 #include "persist.inc"
+#include "info.inc"
 #if defined(__aarch64__)
     .ltorg                          // include command literals in the ELF segment
 #endif

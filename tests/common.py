@@ -106,6 +106,18 @@ def check(client, expected, *args):
     assert actual == expected, (str(args)[:100], repr(expected)[:100], repr(actual)[:100])
 
 
+def report(c, *sections):
+    # INFO as {section: {field: value}}. Sections are separated by an empty line.
+    text = request(c, "INFO", *sections)[1:].decode()
+    assert not text or text.endswith("\r\n") and not text.endswith("\r\n\r\n"), text
+    result = {}
+    for block in filter(None, text.split("\r\n\r\n")):
+        title, *lines = block.removesuffix("\r\n").split("\r\n")
+        assert title.startswith("# ") and title[2:] not in result, text
+        result[title[2:]] = dict(line.split(":", 1) for line in lines)
+    return result
+
+
 def wait_for(read, done):
     for _ in range(80):
         value = read()

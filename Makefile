@@ -6,6 +6,7 @@ $(error Unsupported ARCH '$(ARCH)'. Choose arm64 or amd64)
 endif
 endif
 PORT ?= 6379
+MEMORY_ROUNDS ?= 8
 VOLUME ?= movkv-data
 REPO ?= imelnichenko/movkv
 TAG ?= latest
@@ -83,13 +84,13 @@ test-image:
 test-random-image:
 	$(BAKE) test-random
 
-SUITES = integration fast commands protocol auth heap persistence random
+SUITES = integration fast commands protocol auth heap memory monitoring persistence random
 .PHONY: $(addprefix test-,$(SUITES))
 test test-random test-integration: test-random-image
 test $(addprefix test-,$(SUITES)): load test-image
 	@mkdir -p $(DIST)/tests
 	$(TEST_RUNNER) tests/integration.py $(ARCH) $(patsubst test-%,%,$@) \
-		--output /reports/$@
+		--rounds $(MEMORY_ROUNDS) --output /reports/$@
 
 test-both:
 	$(MAKE) test ARCH=arm64

@@ -80,11 +80,13 @@ If `MOVKV_PASSWORD` is set, log in within 10 seconds with `AUTH password`.
 | `HVALS key` | All field values, or an empty array. |
 | `INCR key` | Adds 1 to a 64-bit integer and returns the result. A missing key starts at 0. |
 | `INCRBY key amount` | Adds a 64-bit integer and returns the result. A missing key starts at 0. |
+| `INFO [section ...]` | All sections, or only the named ones. See [Monitoring](#monitoring). |
 | `LLEN key` | The number of elements, or 0 if the key is missing. |
 | `LPOP key [count]` | Removes elements from the front and returns them. Without a count, one element or nil. |
 | `LPUSH key element [element ...]` | The new length after adding elements to the front one by one. |
 | `LRANGE key start stop` | The elements between two positions, or an empty array. Positions count from 0, or from -1 at the end, and include both ends. |
 | `LTRIM key start stop` | `OK`. Keeps only the elements in this range. If none are left, the key is deleted. |
+| `MEMORY USAGE key [SAMPLES count]` | How many bytes the key contributes to `used_memory`, or nil if it is missing. Nothing is sampled, so the count has no effect. |
 | `MGET key [key ...]` | Strings in request order, with nil for missing keys and non-string values. |
 | `MSET key value [key value ...]` | `OK`. Stores all the values or none. The keys do not expire. |
 | `PERSIST key` | 1 if an expiration was removed, otherwise 0. |
@@ -150,6 +152,25 @@ redis-cli SISMEMBER online user:2
 redis-cli ZADD leaderboard 10 Ada 12.5 Grace
 redis-cli ZREVRANGE leaderboard 0 9 WITHSCORES
 ```
+
+## Monitoring
+
+`INFO` uses Redis field names and formatting.
+
+| Section | Fields |
+| --- | --- |
+| `Server` | `server_name` is `movkv`. `redis_version` is 6.2.0, for clients that check compatibility. |
+| `Clients` | `connected_clients` and the limit, `maxclients`. |
+| `Memory` | `used_memory` is the size of all records, the sum of `MEMORY USAGE` for every key plus expired keys that still take up room. `maxmemory` is the limit. |
+| `Persistence` | `persistence_enabled` is 0 without a volume. `rdb_changes_since_last_save` is 1 while there are unsaved changes, not their number. `rdb_last_save_time` is a Unix time, or 0 if nothing was saved yet. `rdb_last_bgsave_status` is `ok` or `err`. |
+| `Stats` | Connections, commands, rejected connections and expired keys since the start. An expired key counts once the server drops it. |
+| `Keyspace` | For each database with keys, how many there are and how many of them expire. |
+
+Replies, `DBSIZE` and `Keyspace` skip expired keys right away, but `used_memory` counts them until a command looks them up or a write needs the room. They never cause an `OOM` error.
+
+`used_memory` excludes space reserved for reuse and client buffers. After a large reply, one client's buffers can use about 1 MB until the client disconnects.
+
+`redis-cli` can also analyze the store with `--bigkeys`, `--memkeys` and `--keystats`, and watch it with `--stat`.
 
 ## Limits
 

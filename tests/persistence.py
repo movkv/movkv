@@ -1,14 +1,162 @@
 """Snapshots, failed saves, recovery and restart consistency."""
+import contextlib
+import errno
 import io
 import random
 import subprocess
 import tarfile
 import time
 
-from common import (LARGEST, LIMIT, check, connect, docker, frame, receive, request, scan, server,
+from common import (LARGEST, LIMIT, LOCKED, check, connect, container_id, container_log, docker,
+                    fail_syscall, frame, receive, report, request, scan, server,
                     test_volume, wait_for)
 
 FAST_SAVE = ("MOVKV_SAVE_INTERVAL=1",)
+
+
+def saved(s):
+    return s["rdb_changes_since_last_save"] == s["rdb_bgsave_in_progress"] == "0"
+
+
+def wait_saved(c):
+    status = wait_for(lambda: report(c, "persistence")["Persistence"], saved)
+    assert status["rdb_last_bgsave_status"] == "ok", status
+
+
+def save_interval(arch):
+    # A misspelled name leaves the default intact. Both settings work together.
+    for seconds, setting in ((5, "MOVKV_SAVE_INTERVALS=1"), (2, "MOVKV_SAVE_INTERVAL=2")):
+        env = [setting, "MOVKV_PASSWORD=s"]
+        with test_volume() as volume, server(arch, volume, env=env) as port, connect(port) as c:
+            check(c, LOCKED, "PING")
+            check(c, b"+OK", "AUTH", "s")
+            start = time.monotonic()
+            check(c, b"+OK", "SET", "k", "v")
+            wait_saved(c)
+            elapsed = time.monotonic() - start
+            assert seconds - 0.1 <= elapsed < seconds + 2, (seconds, elapsed)
+
+    for value in ("", "0", "-1", "1s", "01", "2147483648", "9223372036854775808"):
+        result = subprocess.run(["docker", "run", "--rm", "--platform", "linux/" + arch,
+                                 "-e", "MOVKV_SAVE_INTERVAL=" + value, "movkv:" + arch],
+                                timeout=20, capture_output=True)
+        assert result.returncode == 1 and b"MOVKV_SAVE_INTERVAL" in result.stderr, result
+    print("save interval OK")
+
+
+def save_status(arch):
+    # A file system too small for the longest value makes a save fail for real.
+    options = ["--tmpfs", "/data:size=64k,mode=1777"]
+    with server(arch, env=FAST_SAVE, options=options) as port, connect(port) as c:
+        def status():
+            return report(c, "persistence")["Persistence"]
+
+        assert status() == {"loading": "0", "persistence_enabled": "1", "rdb_changes_since_last_save": "0",
+                            "rdb_bgsave_in_progress": "0", "rdb_last_save_time": "0",
+                            "rdb_last_bgsave_status": "ok"}
+        start = int(time.time())
+        check(c, b"+OK", "SET", "k", "v")
+        assert status()["rdb_changes_since_last_save"] == "1" and status()["rdb_last_save_time"] == "0"
+        good = wait_for(status, saved)
+        assert good["rdb_last_bgsave_status"] == "ok"
+        assert start <= int(good["rdb_last_save_time"]) <= time.time()
+        check(c, b"+OK", "SET", "big", LARGEST)
+        failed = wait_for(status, lambda s: s["rdb_last_bgsave_status"] == "err")
+        assert not saved(failed) and failed["rdb_last_save_time"] == good["rdb_last_save_time"]
+        check(c, b":1", "DEL", "big")
+        again = wait_for(status, lambda s: s["rdb_last_bgsave_status"] == "ok")
+        assert saved(again) and int(again["rdb_last_save_time"]) > int(good["rdb_last_save_time"])
+        assert b"background save failed" in container_log(port)
+    # The disk can also fill up between the last record and the checksum. The header, the
+    # record of a one-byte key and the end marker take 41 bytes.
+    with server(arch, env=FAST_SAVE, options=options) as port, connect(port) as c:
+        check(c, b"+OK", "SET", "k", LARGEST[:-41])
+        wait_for(status, lambda s: s["rdb_last_bgsave_status"] == "err")
+        check(c, b"+OK", "SET", "k", LARGEST[:-49])
+        assert saved(wait_for(status, lambda s: s["rdb_last_bgsave_status"] == "ok"))
+    print("save status OK")
+
+
+def disconnect_during_save(arch):
+    # The process that saves a snapshot has copies of the sockets. They must not
+    # keep a closed connection open or its events coming.
+    with test_volume() as volume, server(arch, volume, env=FAST_SAVE) as port, connect(port) as c:
+        def connected():
+            return int(report(c, "clients")["Clients"]["connected_clients"])
+
+        def saving():
+            return report(c, "persistence")["Persistence"]["rdb_bgsave_in_progress"] == "1"
+
+        def wait_until_saving(expected):
+            # Without pauses, because a save can be over in a few milliseconds.
+            deadline = time.monotonic() + 10
+            while saving() != expected:
+                assert time.monotonic() < deadline, expected
+
+        for i in range(900):  # a large store takes longer to save
+            check(c, b"+OK", "SET", i, LARGEST)
+        closed_in_time = 0
+        for attempt in range(10):
+            wait_until_saving(False)
+            with connect(port) as last:
+                with contextlib.ExitStack() as stack:
+                    for _ in range(20):
+                        check(stack.enter_context(connect(port)), b"+PONG", "PING")
+                    check(last, b"+PONG", "PING")
+                    check(c, b"+OK", "SET", 0, LARGEST)
+                    wait_until_saving(True)
+                check(last, b"+OK", "QUIT")
+                assert last[1].read() == b""
+                closed_in_time += saving()
+            # The old clients leave no trace, and new ones can use their slots.
+            wait_until_saving(False)
+            wait_for(connected, lambda count: count <= 1)
+            assert connected() == 1, connected()
+            with connect(port) as first, connect(port) as second:
+                for _ in range(20):
+                    check(first, b"$first", "PING", "first")
+                    check(second, b"$second", "PING", "second")
+                assert connected() == 3, connected()
+            if closed_in_time and attempt >= 2:
+                break
+        assert closed_in_time, "QUIT closes the connection only after the save"
+    print("disconnects during a save OK")
+
+
+def failed_commits(arch):
+    with test_volume() as volume:
+        with server(arch, volume, stop=True) as port, connect(port) as c:
+            check(c, b"+OK", "SET", "version", "saved")
+            check(c, b":3", "RPUSH", "jobs", "one", "two", "one")
+
+        for name in ("fsync", "renameat"):
+            with fail_syscall(name, errno.EIO) as options, \
+                    server(arch, volume, env=FAST_SAVE, options=options) as port:
+                ident = container_id(port)
+                before = snapshot_bytes(ident)
+                with connect(port) as c:
+                    def status():
+                        return report(c, "persistence")["Persistence"]
+
+                    last = status()["rdb_last_save_time"]
+                    check(c, b"+OK", "SET", "version", "new")
+                    check(c, b"$one", "LPOP", "jobs")
+                    failed = wait_for(status, lambda s: s["rdb_last_bgsave_status"] == "err")
+                    assert failed["rdb_changes_since_last_save"] == "1", (name, failed)
+                    assert failed["rdb_last_save_time"] == last, (name, failed)
+                    check(c, b"$new", "GET", "version")
+                    check(c, b":2", "LLEN", "jobs")
+                    assert snapshot_bytes(ident) == before, name
+            # Kill without a final save. The incomplete .tmp must be ignored.
+            with server(arch, volume) as port, connect(port) as c:
+                check(c, b"$saved", "GET", "version")
+                check(c, [b"$one", b"$two", b"$one"], "LRANGE", "jobs", 0, -1)
+
+        with server(arch, volume, stop=True) as port, connect(port) as c:
+            check(c, b"+OK", "SET", "version", "recovered")
+        with server(arch, volume) as port, connect(port) as c:
+            check(c, b"$recovered", "GET", "version")
+    print("failed commits OK")
 
 
 def random_leagues(c, rng):
@@ -36,6 +184,77 @@ def random_leagues(c, rng):
 
 def leagues(c):
     return [request(c, "ZRANGE", "league%d" % key, 0, -1, "WITHSCORES") for key in range(30)]
+
+
+def random_restarts(arch):
+    # Keep a model outside the server. Reuse the same key names across databases
+    # and leave some entries untouched so they survive several generations.
+    rng = random.Random(41)
+    keys = [b"k\0%d" % i for i in range(16)]
+    state = {db: {} for db in (0, 7, 15)}
+
+    def replace(c, key, kind):
+        v = rng.randbytes(rng.choice((0, 1, 257, 1024, 8000)))
+        blob = b"$" + v
+        if kind == "SET":
+            check(c, b"+OK", "SET", key, v)
+            return ("GET", key), blob
+        if kind == "HSET":
+            check(c, b":1", "HSET", key, "f", v)
+            return ("HGETALL", key), [b"$f", blob]
+        if kind == "RPUSH":
+            check(c, b":3", "RPUSH", key, v, "middle", v)
+            return ("LRANGE", key, 0, -1), [blob, b"$middle", blob]
+        if kind == "SADD":
+            check(c, b":2", "SADD", key, v, v + b"!")
+            return ("SMEMBERS", key), [blob, blob + b"!"]
+        assert kind == "ZADD"
+        check(c, b":2", "ZADD", key, 2, v, -1, v + b"!")
+        return ("ZRANGE", key, 0, -1, "WITHSCORES"), [blob + b"!", b"$-1", blob, b"$2"]
+
+    def change(c, model):
+        # Write one expiring and one persistent key of each type, delete two.
+        commands = ("SET", "HSET", "RPUSH", "SADD", "ZADD")
+        selected = iter(rng.sample(keys, 2 * len(commands) + 2))
+        for expires in (True, False):
+            for command in commands:
+                key = next(selected)
+                check(c, b":%d" % (key in model), "DEL", key)
+                args, want = replace(c, key, command)
+                if expires:
+                    check(c, b":1", "EXPIRE", key, 900)
+                model[key] = args, want, expires
+        for key in selected:
+            check(c, b":%d" % (key in model), "DEL", key)
+            model.pop(key, None)
+
+    def verify(c):
+        for db, model in state.items():
+            check(c, b"+OK", "SELECT", db)
+            assert sorted(scan(c, "COUNT", 1000)) == sorted(model), db
+            check(c, b":%d" % len(model), "DBSIZE")
+            for key, (args, expected, expires) in model.items():
+                actual = request(c, *args)
+                if args[0] == "SMEMBERS":
+                    actual = sorted(actual)
+                assert actual == expected, (db, key, args)
+                ttl = int(request(c, "TTL", key)[1:])
+                assert (0 < ttl <= 900 if expires else ttl == -1), (db, key, ttl)
+
+    with test_volume() as volume:
+        for generation in range(4):
+            # Alternate a normal stop with a kill after a confirmed timer save.
+            stop = generation % 2 == 0
+            with server(arch, volume, stop=stop, env=FAST_SAVE) as port, connect(port) as c:
+                verify(c)
+                for db, model in state.items():
+                    check(c, b"+OK", "SELECT", db)
+                    change(c, model)
+                if not stop:
+                    wait_saved(c)
+        with server(arch, volume) as port, connect(port) as c:
+            verify(c)
+    print("random restarts OK")
 
 
 def persistence(arch):
@@ -80,7 +299,10 @@ def persistence(arch):
             check(c, b"+OK", "SET", b"k" * 256, value)
             check(c, b":1", "HSET", "stay", "x", "1")
         time.sleep(0.9)
-        with server(arch, volume, stop=True, env=FAST_SAVE) as port, connect(port) as c:
+        with server(arch, volume, env=FAST_SAVE) as port, connect(port) as c:
+            loaded = report(c)["Persistence"]  # the time comes from the file
+            assert 0 <= time.time() - int(loaded["rdb_last_save_time"]) < 60, loaded
+            assert loaded["rdb_changes_since_last_save"] == "0", loaded
             check(c, b"$", "GET", b"")
             check(c, b"$\0", "HGET", "hash", "")
             check(c, [b"$x", b"$-4", b"$", b"$\0"], "HGETALL", "hash")
@@ -117,11 +339,24 @@ def persistence(arch):
             check(c, b"$1", "HGET", "stay", "x")
             check(c, b":3", "DEL", "n", b"k" * 256, "stay")
             check(c, b"+OK", "SELECT", 0)
-            check(c, b"$x", "GETDEL", "taken")
-        with server(arch, volume, stop=True) as port, connect(port) as c:
+            wait_saved(c)
+            check(c, b"$x", "GETDEL", "taken")  # the only change for the next save
+            wait_saved(c)
+        # The timer saved those changes before the kill. Now crash under load.
+        with server(arch, volume, env=FAST_SAVE) as port, connect(port) as c:
             check(c, b"$2", "GET", "n")
             check(c, b":-1", "TTL", "stay")
-            check(c, b":4", "DEL", b"", bytes(range(256)), "stay", "n")
+            check(c, None, "GET", "taken")
+            start, early, last = time.monotonic(), 0, 0
+            while time.monotonic() - start < 3:
+                c[0].sendall(frame("INCR", "busy") * 200)
+                last = [int(receive(c[1])[1:]) for _ in range(200)][-1]
+                if time.monotonic() - start < 0.5:
+                    early = last
+        with server(arch, volume, stop=True) as port, connect(port) as c:
+            assert early < int(request(c, "GET", "busy")[1:]) <= last
+            check(c, b"$" + value, "GET", bytes(range(256)))
+            check(c, b":5", "DEL", b"", bytes(range(256)), "stay", "n", "busy")
             # Fill the store with as many keys and nearly as much data as it holds.
             chunks = [range(i, i + 64) for i in range(0, LIMIT, 64)]
             for chunk in chunks:

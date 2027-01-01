@@ -72,7 +72,7 @@ walk:
     load V, S, EXPIRY
     cmpr V, NOW
     jg found
-    invoke release
+    invoke drop_expired
 missed:
     num V, 0
     ret
@@ -83,6 +83,11 @@ found:
     num V, 1
     ret
 
+// Release S because its time has come.
+drop_expired:
+    load V, M, EXPIRED
+    plus V, 1
+    store V, M, EXPIRED
 // Unlink S from the chain at F and return it to the free list. E, F, P and N
 // survive.
 release:
@@ -153,7 +158,7 @@ sweep_link:
     if_zero V, sweep_keep
     cmpr V, NOW
     jg sweep_live
-    invoke release
+    invoke drop_expired
     jmp sweep_link
 sweep_live:
     if_zero E, sweep_earlier
@@ -297,11 +302,13 @@ reclaim:
     command hvals, hash_values
     command incr, increment
     command incrby, increment_by
+    command info, info
     command llen, list_length
     command lpop, list_pop_left
     command lpush, list_push_left
     command lrange, list_range
     command ltrim, list_trim
+    command memory, memory
     command mget, multi_get
     command mset, multi_set
     command persist, persist

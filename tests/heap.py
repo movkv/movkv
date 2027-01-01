@@ -3,7 +3,8 @@ import random
 import threading
 import time
 
-from common import LARGEST, LIMIT, MEMORY_MAX, check, connect, frame, receive, request, scan
+from common import (LARGEST, LIMIT, MEMORY_MAX, REQUEST, check, connect, frame, receive, report,
+                    request, scan)
 
 
 def compaction(port):
@@ -29,6 +30,37 @@ def compaction(port):
             check(c, want, "GET", key)
         for key in model:
             check(c, b":1", "DEL", key)
+
+
+def forced_compaction(port):
+    # Growing 260 MB of lists allocates another 260 MB. The first batch stays
+    # below the compaction threshold. The second runs out of the 388 MiB heap
+    # before the event loop can finish its usual slices.
+    keys = range(1000, 5000)
+    expiring = (1000, 3720, 4998)
+
+    def payload(i):
+        return bytes([i % 251]) * 65000 + str(i).encode()
+
+    with connect(port) as c:
+        for i in keys:
+            check(c, b":1", "RPUSH", i, payload(i))
+        for i in expiring:
+            check(c, b":1", "EXPIRE", i, 900)
+        for group in (keys[:2000], keys[2000:]):
+            batch = b"".join(frame("RPUSH", i, "x") for i in group)
+            assert len(batch) < REQUEST
+            c[0].sendall(batch)
+            for i in group:
+                assert receive(c[1]) == b":2", i
+        check(c, b":%d" % len(keys), "DBSIZE")
+        for i in keys:
+            check(c, [b"$" + payload(i), b"$x"], "LRANGE", i, 0, -1)
+        for i in expiring:
+            assert 800 < int(request(c, "TTL", i)[1:]) <= 900
+        # Header (8) + key (4) + two entries (32) + 65005 bytes, aligned to 8.
+        assert int(report(c, "memory")["Memory"]["used_memory"]) == len(keys) * 65056
+    print("forced compaction OK")
 
 
 def churn(port):
@@ -186,6 +218,7 @@ def memory_limit(port):
         for i in range(count):
             check(c, b"+OK", "SET", i, LARGEST)
         check(c, b"+OK", "SET", "small", "old")
+        assert int(report(c, "memory")["Memory"]["used_memory"]) == MEMORY_MAX
         for args in (("SET", "more", ""), ("SET", "small", LARGEST)):
             assert request(c, *args) == b"-OOM store is full"
         check(c, None, "GET", "more")
