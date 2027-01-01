@@ -44,13 +44,15 @@ To require a password or change how often MovKV saves, add the settings you need
 
 MovKV saves pending changes on `docker stop` without waiting for the timer. A crash can lose changes since the last completed snapshot. Without a volume, keys live in memory only.
 
-MovKV logs startup, save failures and unknown commands.
+MovKV logs startup, save failures and unknown commands, except the `CLIENT MAINT_NOTIFICATIONS` check that some clients send on connect.
 
 ## Commands
 
 Only the commands below are available. MovKV has no transactions, Lua scripts, Pub/Sub, streams or blocking commands.
 
-If `MOVKV_PASSWORD` is set, log in within 10 seconds with `AUTH password`.
+MovKV supports RESP2 and RESP3. As in Redis, connections start in RESP2 and `HELLO 3` switches to RESP3. Client libraries can do this for you, and `redis-cli` does it with `-3`.
+
+If `MOVKV_PASSWORD` is set, log in within 10 seconds with `AUTH password` or `HELLO 3 AUTH default password`.
 
 | Command | Result |
 | --- | --- |
@@ -68,9 +70,10 @@ If `MOVKV_PASSWORD` is set, log in within 10 seconds with `AUTH password`.
 | `GETDEL key` | The value, or nil. Deletes the key. |
 | `GETEX key [EX seconds \| PX milliseconds]` | The value, or nil. Sets a new expiration, if given. |
 | `HDEL key field [field ...]` | The number of fields deleted. Deleting the last field deletes the key. |
+| `HELLO [version [AUTH username password] [SETNAME name]]` | Switches to RESP2 or RESP3 if a version is given. Returns the server name and version, the protocol and the connection ID. MovKV accepts the client name without storing it. |
 | `HEXISTS key field` | 1 if the field exists, otherwise 0. |
 | `HGET key field` | The field value, or nil if the field or key is missing. |
-| `HGETALL key` | All fields, each name followed by its value, or an empty array. |
+| `HGETALL key` | All fields and their values, as alternating names and values in RESP2 or a map in RESP3. |
 | `HINCRBY key field amount` | Adds a 64-bit integer to the field and returns the result. A missing field starts at 0. |
 | `HKEYS key` | All field names, or an empty array. |
 | `HLEN key` | The number of fields, or 0 if the key is missing. |
@@ -102,8 +105,8 @@ If `MOVKV_PASSWORD` is set, log in within 10 seconds with `AUTH password`.
 | `SELECT index` | Switches this connection to a database from 0 to 15. New connections start in 0. |
 | `SET key value [NX \| XX] [EX seconds \| PX milliseconds \| KEEPTTL]` | `OK`. `NX` only creates a key and `XX` only replaces one, otherwise the reply is nil. Without `EX`, `PX` or `KEEPTTL`, the key does not expire. |
 | `SISMEMBER key member` | 1 if the set has the member, otherwise 0. |
-| `SMEMBERS key` | All members, or an empty array. |
-| `SPOP key [count]` | Removes random members and returns them. Without a count, one member or nil. |
+| `SMEMBERS key` | All members, as an array in RESP2 or a set in RESP3. |
+| `SPOP key [count]` | Removes random members and returns them as an array in RESP2 or a set in RESP3. Without a count, one member or nil. |
 | `SREM key member [member ...]` | The number of members removed. Removing the last member deletes the key. |
 | `STRLEN key` | The length of the value in bytes, or 0 if the key is missing. |
 | `TTL key` | The remaining seconds, -1 without expiration, -2 if the key is missing. |
@@ -127,7 +130,7 @@ If `MOVKV_PASSWORD` is set, log in within 10 seconds with `AUTH password`.
 
 MovKV accepts signed decimal scores, scientific notation with exponents from −324 to 324, and `±inf`. It uses decimal arithmetic and returns normalized decimal text. Redis uses binary64, so precision, rounding and formatting can differ.
 
-RESP2 encodes scores as bulk strings. For `WITHSCORES` and for `ZPOPMIN` or `ZPOPMAX` with a count, replies alternate members and scores in a flat array. Without a count, both pop commands return `[member, score]` or `[]`.
+RESP2 encodes scores as bulk strings and RESP3 as doubles. For `WITHSCORES` and for `ZPOPMIN` or `ZPOPMAX` with a count, RESP2 alternates members and scores in a flat array. RESP3 returns an array of `[member, score]` pairs. Without a count, both pop commands return `[member, score]` or `[]` in either protocol.
 
 ### Examples
 

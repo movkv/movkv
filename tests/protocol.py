@@ -5,8 +5,8 @@ import struct
 import subprocess
 import time
 
-from common import (TEST_IMAGE, LARGEST, REQUEST, check, connect, docker, frame, receive,
-                    report, request, wait_for)
+from common import (TEST_IMAGE, LARGEST, REQUEST, check, connect, docker, frame, hello_id,
+                    receive, report, request, wait_for)
 
 
 def handshake(port):
@@ -35,6 +35,42 @@ def handshake(port):
                 (unknown, "CONFIG", "GEX", "databases"), (unknown, "CONFIX", "GET", "*")]:
             check(c, reply, *args)
         check(c, b"+PONG", "PING")
+
+    with connect(port) as c, connect(port) as other:
+        ident = hello_id(request(c, "hElLo"), 2)
+        assert hello_id(request(other, "HELLO", 2), 2) != ident
+        check(c, b"+OK", "SELECT", 5)
+        check(c, b"+OK", "SET", "hello-key", "v")
+        # Switch immediately, even when older replies are waiting in the same buffer.
+        c[0].sendall(frame("GET", "missing") + frame("HELLO", 3, "SeTnAmE", "app", "auth", "default", "")
+                     + frame("MGET", "hello-key", "missing") + frame("HELLO"))
+        assert receive(c[1]) is None
+        assert hello_id(receive(c[1]), 3) == ident
+        assert receive(c[1]) == [b"$v", b"_"]
+        assert hello_id(receive(c[1]), 3) == ident
+        check(other, None, "GET", "missing")
+        check(other, databases, "CONFIG", "GET", "databases")
+        check(c, {b"$databases": b"$16"}, "CONFIG", "GET", "databases")
+        check(c, {}, "CONFIG", "GET", "missing")
+        check(c, b"=txt:" + request(other, "INFO", "server")[1:], "INFO", "server")
+        check(c, b"=txt:", "INFO", "nosuch")
+        for version in (-1, 0, 1, 4, 2**63 - 1):
+            check(c, b"-NOPROTO unsupported protocol version", "HELLO", version)
+        for version in ("", "03", "three", b"2\0", 2**63):
+            check(c, b"-ERR Protocol version is not an integer or out of range", "HELLO", version)
+        for args in [("AUTH",), ("AUTH", "default"), ("SETNAME",), ("SETNAMX", "x"), ("other",)]:
+            check(c, b"-ERR syntax error", "HELLO", 2, *args)
+        check(c, b"_", "GET", "missing")
+        for name in ("a b", b"x\0\r\n\xff"):  # ignored, as in CLIENT SETNAME
+            check(c, b"+OK", "CLIENT", "SETNAME", name)
+            assert hello_id(request(c, "HELLO", 3, "SETNAME", name), 3) == ident
+        c[0].sendall(frame("HELLO", 2, "SETNAME", "") + frame("GET", "missing"))
+        assert hello_id(receive(c[1]), 2) == ident
+        assert receive(c[1]) is None
+        check(c, b":1", "DEL", "hello-key")
+        assert hello_id(request(c, "HELLO", 3), 3) == ident
+    with connect(port) as fresh:
+        assert hello_id(request(fresh, "HELLO"), 2) != ident
 
 
 def transport(port):

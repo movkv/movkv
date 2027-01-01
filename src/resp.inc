@@ -1,4 +1,4 @@
-// RESP2 arrays of bulk strings. [A,B) is always the available input.
+// Both RESP versions send commands as arrays of bulk strings. [A,B) is the available input.
 // No bytes are overwritten: an incomplete frame can be retried after a read.
 parse_frame:
     // The usual GET and SET prefixes encode both lengths in eight bytes.
@@ -199,12 +199,61 @@ reply_formatted:
     put8 58, A                      // ':'
     plus A, 1
     jmp reply_bytes
-reply_array:
+// Maps and sets flatten to arrays in RESP2. V counts pairs for a map.
+.macro aggregate marker
     invoke format
     reply_tail
-    put8 42, A                      // '*'
+    put8 \marker, A
     plus A, 1
     jmp reply_bytes
+.endm
+reply_map:
+    load C, H, PROTO
+    cmpi C, 2
+    je reply_flat_pairs
+    aggregate 37                    // '%'
+reply_flat_pairs:
+    lshift V, 1
+    jmp reply_array
+reply_set:
+    load C, H, PROTO
+    cmpi C, 2
+    je reply_array
+    aggregate 126                   // '~'
+reply_array:
+    aggregate 42                    // '*'
+
+// Scores already contain canonical decimal text. A range can include many
+// scores, so buffer each one just like the member preceding it.
+reply_score:
+    load V, H, PROTO
+    cmpi V, 2
+    je array_bulk
+    reply_tail
+    put8 44, A                      // ','
+    plus A, 1
+    jmp reply_bytes
+
+// INFO is a verbatim string in RESP3. The four-byte format tag counts
+// towards the length, but is separate from the text at B.
+reply_text:
+    load V, H, PROTO
+    cmpi V, 2
+    je reply_bulk
+    reg P, B
+    reg N, C
+    offset V, N, 4
+    invoke format
+    reply_tail
+    put8 61, A                      // '='
+    plus A, 1
+    copy
+    crlf A
+    num V, 0x3a747874               // "txt:"
+    store32 V, A, 0
+    plus A, 4
+    jmp buffered_bulk
+
 // Array elements must be buffered even when large. Preserve P/N for loops.
 array_bulk:
     store B, M, BULK_PTR
@@ -221,6 +270,7 @@ reply_bulk:
     invoke bulk_header
     cmpi N, DIRECT_MIN
     jae direct_bulk
+buffered_bulk:
     reg B, P
     reg C, N
     jmp reply_bytes
@@ -258,8 +308,6 @@ bulk_end:
     jmp reply_literal
 .endm
 fixed reply_ok, str_ok
-fixed reply_nil, str_nil
-fixed reply_nil_array, str_nil_array
 fixed reply_pong, str_pong
 fixed reply_arity, str_arity
 fixed reply_integer_error, str_integer
@@ -275,12 +323,23 @@ fixed reply_type, str_type
 fixed reply_float, str_float
 fixed reply_bound, str_bound
 fixed reply_negative, str_negative
-fixed reply_empty, str_empty
 fixed reply_random, str_random
 fixed reply_locked, str_locked
 fixed reply_denied, str_denied_login
 fixed reply_no_password, str_not_needed
+fixed reply_bad_version, str_bad_version
+fixed reply_no_proto, str_no_proto
 
+reply_nil_array:
+    address B, str_nil_array
+    jmp reply_null
+reply_nil:
+    address B, str_nil
+reply_null:
+    load V, H, PROTO
+    cmpi V, 2
+    je reply_literal
+    address B, str_null
 reply_literal:
     read8 C, B
     plus B, 1

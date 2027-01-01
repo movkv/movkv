@@ -3,8 +3,8 @@ import contextlib
 import random
 import time
 
-from common import (LARGEST, MEMORY_MAX, check, connect, container_log, error, frame, receive,
-                    report, request, wait_for)
+from common import (LARGEST, MEMORY_MAX, check, connect, container_log, error, frame, hello_id,
+                    receive, report, request, wait_for)
 
 
 def info(port):
@@ -103,6 +103,14 @@ def logs(port):
         check(c, b"+OK", "SET", "secret", "value")
         check(c, b"$value", "GET", "secret")
         error(c, "INCR", "secret")
+        # RESP3 clients probe for maintenance notifications on connect.
+        hello_id(request(c, "HELLO", 3), 3)
+        for name in ("MAINT_NOTIFICATIONS", "maint_notifications", "Maint_Notifications"):
+            check(c, b"-ERR unknown command", "client", name, "ON", "moving-endpoint-type", "internal-ip")
+        check(c, b"+PONG", "PING")
+        for name in (b"MAINT_NOTIFICATIONSX", b"MAINT_NOTIFICATIONX", b"MAINT\x7fNOTIFICATIONS"):
+            check(c, b"-ERR unknown command", "CLIENT", name, "secret")
+            expected += b"movkv: unknown command CLIENT " + name.replace(b"\x7f", b"?") + b"\n"
         for name, shown in [
                 ("NOSUCH", b"NOSUCH"), ("x", b"x"), ("", b""), ("a b~", b"a b~"),
                 (b"A\r\nmovkv: forged\x1b[2J\x7f\x80\xff", b"A??movkv: forged?[2J???"),

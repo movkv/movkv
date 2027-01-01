@@ -3,8 +3,8 @@ import contextlib
 import subprocess
 import time
 
-from common import (LARGEST, LOCKED, check, connect, container_log, error, frame, receive,
-                    report, server, wait_for)
+from common import (LARGEST, LOCKED, check, connect, container_log, error, frame, hello_id,
+                    receive, report, request, server, wait_for)
 
 
 def authentication(arch):
@@ -16,6 +16,8 @@ def authentication(arch):
         check(c, b"-ERR AUTH called without any password configured", "AUTH", "x")
         check(c, b"+OK", "AUTH", "default", "x")
         check(c, denied, "AUTH", "admin", "x")
+        check(c, denied, "HELLO", 3, "AUTH", "admin", "x")
+        hello_id(request(c, "HELLO", 2, "AUTH", "default", "x"), 2)
         check(c, b"+PONG", "PING")
 
     for secret in ("s", "p=a ss\u0456\u20ac", "0123456789abcdef" * 20):
@@ -25,9 +27,15 @@ def authentication(arch):
                 for args in [("GET", "k"), ("SET", "k", "stolen"), ("DEL", "k"), ("PING",),
                              ("SELECT", 1), ("SCAN", 0), ("INFO",), ("CONFIG", "GET", "*"),
                              ("CLIENT", "SETNAME", "x"), ("NOSUCH",), ("",), ("AUTHX", raw),
+                             ("HELLO",), ("HELLO", 2), ("HELLO", 3, "SETNAME", "x"),
                              ("HELLX", 3), ("AUT", raw), (LARGEST,)]:
                     check(c, LOCKED, *args)
-                check(c, b"-ERR unknown command", "HELLO", 3, "AUTH", "default", raw)
+                # Even valid credentials cannot unlock a malformed HELLO.
+                for tail in [("SETNAME",), ("SETNAME", "app", "x"), ("oops",)]:
+                    error(c, "HELLO", 3, "AUTH", "default", raw, *tail)
+                check(c, denied, "HELLO", 3, "AUTH", "Default", raw)
+                check(c, denied, "HELLO", 3, "AUTH", "default", raw + b"x")
+                check(c, LOCKED, "PING")
                 for bad in (b"", raw[:-1], raw + b"x", raw + b"\0", b"X" + raw[1:],
                             raw[:-1] + b"X", raw.swapcase(), raw * 2, LARGEST):
                     if bad != raw:
@@ -45,11 +53,19 @@ def authentication(arch):
                 check(c, denied, "AUTH", raw + b"x")
                 check(c, b"$v", "GET", "k")
                 check(other, LOCKED, "GET", "k")
-                check(other, b"+OK", "AUTH", "default", raw)
+                other[0].sendall(frame("hElLo", 3, "aUtH", "default", raw, "SETNAME", "app")
+                                 + frame("GET", "k"))
+                ident = hello_id(receive(other[1]), 3)
+                assert receive(other[1]) == b"$v"
+                check(other, denied, "HELLO", 2, "AUTH", "default", raw + b"x")
+                assert hello_id(request(other, "HELLO"), 3) == ident
                 check(other, b"$v", "GET", "k")
             # A new connection may reuse the slot of an unlocked one.
             with connect(port) as c:
                 check(c, LOCKED, "GET", "k")
+                hello_id(request(c, "HELLO", 2, "SETNAME", "app", "AUTH", "default", raw), 2)
+                check(c, b"$v", "GET", "k")
+            with connect(port) as c:
                 check(c, b"+OK", "QUIT")
             time.sleep(0.2)
             assert container_log(port) == (b"movkv: no writable /data, keys live in memory only\n"
