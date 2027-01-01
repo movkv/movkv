@@ -24,4 +24,5 @@ literal str_type, "-WRONGTYPE Operation against a key holding the wrong kind of 
 literal str_empty, "*0"
 literal str_none, "+none"
 literal str_string, "+string"
+literal str_databases, "*2\r\n$9\r\ndatabases\r\n$2\r\n16"
 .balign 4, 0

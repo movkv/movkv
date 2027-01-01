@@ -42,6 +42,14 @@
 .set BULK_PTR, 1328
 .set BULK_LEN, 1336
 .set CONDITION, 1344               // 1 = NX, 2 = XX
+.set GLOB, 1480                     // pattern, 0 to match every key
+.set GLOB_LEN, 1488
+.set SCAN_COUNT, 1496
+.set SCAN_KIND, 1504                // negative for any type
+.set SLOT_NEXT, 1512
+.set SLOT_END, 1520
+.set FOUND, 1528
+.set DB, 1536                       // database of the command, in place for TAG
 .set KEEP_TTL, 1560
 .set NEW_KEYS, 1568                 // slots that MSET needs
 .set SLOTS, 1728
@@ -49,8 +57,11 @@
 .set KEY_MAX, 256
 .set VALUE_MAX, 65536
 .set MEMORY_MAX, 268435456          // 256 MiB of live records
-.set TAG, 0                         // key hash << 16 | key length + 1
-.set KEY_MASK, 511
+.set TAG, 0                         // key hash << 16 | database << 9 | key length + 1
+.set DB_SHIFT, 9
+.set DB_COUNT, 16
+.set DB_MASK, (DB_COUNT-1)<<DB_SHIFT
+.set KEY_MASK, (1<<DB_SHIFT)-1
 .set VAL_LEN, 8                     // low 24 bits length, high byte type
 .set NEXT, 12                       // 32-bit arena offset, 0 ends a chain
 .set EXPIRY, 16                     // absolute monotonic ms, zero for persistent
@@ -71,6 +82,7 @@
 .set CURSOR, 32
 .set CLOSING, 40
 .set INTEREST, 48                   // events registered with epoll
+.set CLIENT_DB, 56                  // selected database, in place for TAG
 .set INPUT, 80
 .set CAPACITY, VALUE_MAX+4096        // one encoded request
 .set OUTPUT, INPUT+CAPACITY
@@ -110,8 +122,8 @@
 .if REPLY_MAX > OUTPUT_SIZE
     .error "output buffer cannot fit a bulk reply"
 .endif
-.if KEY_MAX+1 > KEY_MASK
-    .error "key length must fit the tag"
+.if KEY_MAX+1 > KEY_MASK || DB_MASK > 65535
+    .error "key length and database must fit the tag"
 .endif
 
 .include "elf.inc"
@@ -440,6 +452,7 @@ register_client:
     store V, H, TX_LEFT
     store V, H, CURSOR
     store V, H, CLOSING
+    store V, H, CLIENT_DB
     num B, 1
     num V, 1
     store V, H, INTEREST
@@ -502,6 +515,7 @@ fatal:
 #include "heap.inc"
 #include "commands.inc"
 #include "collections.inc"
+#include "scan.inc"
 #if defined(__aarch64__)
     .ltorg                          // include command literals in the ELF segment
 #endif
