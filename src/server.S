@@ -2,9 +2,9 @@
 // V is a result, M points to the arena, H to the client, S to a key slot.
 // P and N are scratch across routines unless the caller documents otherwise.
 #if defined(__x86_64__)
-#include "amd64.inc"
+#include "amd64/macros.inc"
 #elif defined(__aarch64__)
-#include "arm64.inc"
+#include "arm64/macros.inc"
 #else
 #error unsupported Linux architecture
 #endif
@@ -124,6 +124,7 @@
 .set ENTRY_SIZE, 32
 .set BUCKETS, SLOTS+ENTRY_SIZE*KEY_COUNT
 .set BUCKET_COUNT, 65536            // a power of two
+.set KEY_FACTOR, 0x2545f4914f6cdd1d // independent of the on-disk checksum
 
 // The mapping starts on a kernel page boundary. Keep each client on its own
 // pages so disconnect can discard the entire slot on 4, 16 and 64 KiB kernels.
@@ -641,7 +642,7 @@ fatal:
     num A, 1
     sc NR_exit
 
-    copy_routine
+    memory_routines
 #include "strings.inc"
 #include "env.inc"
 #include "vdso.inc"
@@ -658,7 +659,7 @@ fatal:
 #include "persist.inc"
 #include "info.inc"
 #if defined(__aarch64__)
-    .ltorg                          // include command literals in the ELF segment
+    .ltorg                          // include the literal pool in the ELF segment
 #endif
 // The level, number and value of each option. Accepted sockets inherit them.
 listener_options:

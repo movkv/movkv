@@ -30,8 +30,7 @@ set_found:
 set_index:
     store P, F, 0
     plus F, 8
-    invoke pair_size
-    sum P, V
+    advance_pair
     cmpr P, N
     jb set_index
     reg P, S                        // [P,F) are the members to choose from

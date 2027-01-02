@@ -155,6 +155,16 @@ def hashes(port):
             check(c, b"-ERR hash value is not an integer", "HINCRBY", "h", "f", 1)
         check(c, b":1", "DEL", "h")
 
+        # Short comparisons must ignore the value bytes following the name.
+        # Longer names can agree in the first word and differ only at the end.
+        for n in range(17):
+            prefix = b"\0" * n
+            a, b = prefix + b"\x80", prefix + b"\xff"
+            check(c, b":2", "HSET", "h", a, "a", b, "b")
+            check(c, [b"$b", None, b"$a"], "HMGET", "h", b, prefix + b"\0", a)
+        check(c, b":34", "HLEN", "h")
+        check(c, b":1", "DEL", "h")
+
         # 14 of the longest values in one reply, then a hash of exactly 64 KiB.
         check(c, b":1", "HSET", "h", "", LARGEST[:-16])
         check(c, [b"$" + LARGEST[:-16]] * 14, "HMGET", "h", *[""] * 14)

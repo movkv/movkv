@@ -14,6 +14,8 @@
 #define P %rbx
 #define N %rbp
 #define INITIAL_SP %rsp
+#define VDSO_CLOCK_NAME "__vdso_clock_gettime"
+#define VDSO_CLOCK_VERSION "LINUX_2.6"
 .set machine, 62
 .set NR_mmap, 9
 .set NR_socket, 41
@@ -113,58 +115,24 @@
 .macro address dst, label
     lea \label(%rip), \dst
 .endm
-.macro load dst, base, off
-    mov \off(\base), \dst
-.endm
-.macro store src, base, off
-    mov \src, \off(\base)
-.endm
-// x86 loads in sequence. Both targets require distinct destinations.
-.macro load_pair first, second, base, off
-    .ifc \first,\base
-        .error "first load would overwrite the base"
-    .endif
-    .ifc \first,\second
-        .error "load_pair needs two different destinations"
-    .endif
-    load \first, \base, \off
-    load \second, \base, (\off)+8
-.endm
-.macro store_pair first, second, base, off
-    store \first, \base, \off
-    store \second, \base, (\off)+8
-.endm
-.macro load16 dst, base, off
-    movzwq \off(\base), \dst
-.endm
-.macro load32 dst, base, off
-    with32 load, \dst, \base, \off
-.endm
-.macro store32 src, base, off
-    with32 store, \src, \base, \off
-.endm
-.macro read8 dst, ptr, off=0
-    movzbq \off(\ptr), \dst
-.endm
-.macro write8 src, ptr
-    mov \src, %rcx
-    mov %cl, (\ptr)
-.endm
-.macro crlf ptr
-    movw $0x0a0d, (\ptr)
-    add $2, \ptr
-.endm
-.macro put8 value, ptr
-    movb $\value, (\ptr)
-.endm
+
 .macro offset dst, base, value
     lea \value(\base), \dst
 .endm
+// As on ARM64, callers must compare explicitly after plus or minus.
 .macro plus dst, value
-    add $\value, \dst
+    .if (\value) == 1
+        inc \dst
+    .else
+        add $\value, \dst
+    .endif
 .endm
 .macro minus dst, value
-    sub $\value, \dst
+    .if (\value) == 1
+        dec \dst
+    .else
+        sub $\value, \dst
+    .endif
 .endm
 .macro sum dst, src
     add \src, \dst
@@ -199,25 +167,7 @@
 .macro scale dst, value
     imul $\value, \dst, \dst
 .endm
-// FNV-1a on [A, A+C). Each byte affects only the low byte before imul.
-.macro hash_bytes
-    test C, C
-    je 2f
-1:  xor (A), %al
-    imul $16777619, V, V
-    inc A
-    dec C
-    jne 1b
-2:
-.endm
-// V = (V ^ the word at \ptr) * D, then V ^= V >> 32.
-.macro hash_word ptr
-    xor (\ptr), V
-    imul D, V
-    mov V, %rcx
-    shr $32, %rcx
-    xor %rcx, V
-.endm
+
 .macro lshift dst, bits
     shl $\bits, \dst
 .endm
@@ -234,24 +184,7 @@
 .macro invert dst
     neg \dst
 .endm
-.macro fold_ascii
-    num D, 0x2020202020202020
-    merge V, D
-.endm
-.macro trim_name length
-    .if \length < 8
-        lshift V, 64-8*\length
-        rshift V, 64-8*\length
-    .endif
-.endm
-.macro compare_name value
-    num D, \value
-    cmpr V, D
-.endm
-.macro lower_word ptr
-    mov (\ptr), %eax
-    or $0x20202020, %eax
-.endm
+
 .macro add_checked dst, src, overflow
     add \src, \dst
     jo \overflow
@@ -261,37 +194,8 @@
     xor %edx, %edx
     div %r10
 .endm
-// Copy C bytes B -> A, advancing both pointers. Only forward overlap is used.
-.macro copy
-    mov C, %rcx
-    cmp $64, %rcx
-    jae 1f
-    rep movsb
-    jmp 2f
-1:  call copy_bytes
-2:
-.endm
-.macro copy_routine
-copy_bytes:
-    // Load each entire cache line before writing, even for overlapping moves.
-1:  movdqu 0(B), %xmm0
-    movdqu 16(B), %xmm1
-    movdqu 32(B), %xmm2
-    movdqu 48(B), %xmm3
-    movdqu %xmm0, 0(A)
-    movdqu %xmm1, 16(A)
-    movdqu %xmm2, 32(A)
-    movdqu %xmm3, 48(A)
-    add $64, A
-    add $64, B
-    sub $64, %rcx
-    cmp $64, %rcx
-    jae 1b
-    rep movsb
-    ret
-.endm
-.macro equal
-    mov C, %rcx
-    test %rcx, %rcx
-    repe cmpsb
-.endm
+
+#include "memory.inc"
+#include "hash.inc"
+#include "dispatch.inc"
+#include "collections.inc"
