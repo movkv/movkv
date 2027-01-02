@@ -58,19 +58,25 @@ pair_size:
 find_field:
     load E, M, FIELD
     load F, M, FIELD_LEN
+    field_start                     // cache the first word of the search name
 field_loop:
     cmpr P, N
     je field_done
     load32 C, P, 0
     cmpr C, F
     jne field_skip
-    offset A, P, PAIR
-    reg B, E
+    if_zero C, field_done
+    field_compare                   // compare exactly min(C,8) bytes
+    jne field_skip
+    cmpi C, 8
+    jbe field_done
+    offset A, P, PAIR+8
+    offset B, E, 8
+    minus C, 8
     equal
     je field_done
 field_skip:
-    invoke pair_size
-    sum P, V
+    advance_pair
     jmp field_loop
 field_done:
     ret
@@ -108,8 +114,7 @@ count_entry:
     cmpr P, N
     jae entries_counted
     plus F, 1
-    invoke pair_size
-    sum P, V
+    advance_pair
     jmp count_entry
 entries_counted:
     reg V, F
@@ -690,8 +695,7 @@ validate_score:
     jne load_failed
     store P, M, ITEMS
     load N, M, ARGS+48
-    invoke pair_size
-    sum P, V
+    advance_pair
 validate_next:
     cmpr P, N
     jb validate_pair

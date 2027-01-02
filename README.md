@@ -4,14 +4,14 @@ MovKV is a key-value server written in assembly that calls the Linux kernel dire
 
 | | Size |
 | --- | ---: |
-| The file you are reading | 19.0 KB |
-| **[MovKV image](https://hub.docker.com/r/imelnichenko/movkv), ARM64 (x86-64)** | **14.3 KB (13.8 KB)** |
+| The file you are reading | 20.0 KB |
+| **[MovKV image](https://hub.docker.com/r/imelnichenko/movkv), ARM64 (x86-64)** | **14.2 KB (13.7 KB)** |
 | `redis:8-alpine` image | 34,400 KB |
 
 Image sizes are compressed and include the manifest and config. MovKV uses Zopfli at build time to compress its single layer in gzip format.
 
 - **No libc.** MovKV uses 32 Linux system calls, invoking them directly with `syscall` on x86-64 and `svc` on ARM64.
-- **No base image.** The image contains one executable of 25–26 KB and an empty directory for data. It has no shell, package manager or libraries.
+- **No base image.** The image contains one executable of 24–25 KB and an empty directory for data. It has no shell, package manager or libraries.
 - **Made for a container.** It runs as an unprivileged user on a read-only file system, saves its data on `docker stop` and needs less than 1 MB of memory for a small store.
 
 MovKV holds up to 65,536 keys and 256 MiB of data, with a limit of 64 KiB per value. It is experimental and has no TLS, so passwords and data travel unencrypted. Keep it on a trusted network.
@@ -224,7 +224,7 @@ The limits are fixed when the image is built.
 
 ## Inside
 
-A `GET` follows the hash index to a slot that points to the key and value in the heap. To save a snapshot, MovKV walks the slots in order and writes each live record to a temporary file.
+A `GET` hashes the key to select a bucket, then searches its chain of slots. Each slot points to a heap record containing the key and value. To save a snapshot, MovKV walks the slots in order and writes each live record to a temporary file.
 
 ```text
    Clients (TCP 6379)          Save timer or shutdown
@@ -243,34 +243,38 @@ A `GET` follows the hash index to a slot that points to the key and value in the
 └─────────────────────────────────────────────────────┘
 ```
 
-- **One source, two architectures.** The server logic is written once with macros. `amd64.inc` and `arm64.inc` turn them into registers, instructions and system call numbers.
+- **One source, two architectures.** Both targets share command handlers. [src/amd64](src/amd64) and [src/arm64](src/arm64) specialize key hashing, command dispatch, collection scans and byte copying for each CPU. Each version hashes keys in 8-byte chunks, or byte by byte for shorter keys.
 - **No linker.** `elf.inc` contains a handwritten ELF header. Clang assembles the source and `llvm-objcopy` extracts the finished executable.
-- **One event loop.** A single thread serves all clients through `epoll`. Signals and the save timer arrive as events in the same loop, so an idle server never wakes up.
+- **One event loop.** A single thread uses `epoll` to handle client sockets, shutdown signals and the save timer. A pending login deadline limits how long the loop waits for events.
+- **Pipelining.** Clients can send several commands without waiting for replies. MovKV can read them together, execute them in order and batch small replies. When `GET` returns a value of 16 KiB or more, MovKV ends the batch and uses `sendmsg` to send the value directly from the heap along with any buffered replies.
+- **Command dispatch.** MovKV checks three-letter commands and `PING` directly. For other commands, the first two letters and the length of the name select one of 32 groups to search.
 - **One block of memory.** The server reserves its address space once at startup. The kernel adds pages as they are used. MovKV returns unused heap pages when the store shrinks and releases each client's buffer pages on disconnect. This works with pages of 4, 16 and 64 KiB.
 - **Packed collections.** Each collection fits in a single record. Lookups and updates scan its entries.
-- **Expiration.** MovKV tracks the earliest possible expiration. When a write needs space, it skips the scan for expired keys until that time.
+- **Expiration.** A lookup removes an expired key and treats it as missing. When a write needs space, MovKV skips the scan for expired keys until the earliest possible expiration time.
 - **Compaction.** When unused record space exceeds half the live data plus 32 KiB, MovKV starts moving live records together. It scans about 256 KiB at a time, finishing the current record before checking for ready clients. A write that reaches the end of the heap can wait for compaction to finish.
 - **Safe snapshots.** Requests wait while MovKV writes the temporary file. A child process then adds a checksum, syncs the file and renames it to `/data/movkv.db`. On shutdown the server completes these steps itself. If the checksum is missing or invalid at startup, the server refuses to start and leaves the file alone.
-- **A fast clock.** The time comes from the kernel's vDSO, without a system call. If the vDSO is missing, the server falls back to `clock_gettime`.
+- **A fast clock.** MovKV reads the monotonic clock on demand and reuses the timestamp for the rest of the current event. It calls `clock_gettime` through the kernel's vDSO and falls back to a system call if the function is unavailable or fails.
 
 See [Building MovKV](docker/README.md) and [Tests and benchmarks](tests/README.md).
 
 ## Compared with Redis
 
-Both servers ran on ARM64 in Docker Desktop with saving turned off and a limit of **a quarter of a CPU core** each. The table shows medians of five `redis-benchmark` runs with 20 clients and 10,000 keys (1,000 for 64,000-byte values).
+Both servers ran in Docker Desktop on an Apple M1 Max (ARM64) with saving disabled and a limit of **a quarter of a CPU core** each. The table shows medians of five paired `redis-benchmark` runs with 20 clients and 10,000 keys (1,000 for 64,000-byte values).
 
-| Requests per second | MovKV | Redis 8.6 |
-| --- | ---: | ---: |
-| GET, 100 bytes | 45,000 | 42,000 |
-| SET, 100 bytes | 46,000 | 43,000 |
-| GET, 100 bytes, pipeline of 16 | **531,000** | 320,000 |
-| SET, 100 bytes, pipeline of 16 | **545,000** | 342,000 |
-| GET, 4,000 bytes | 39,700 | 37,300 |
-| SET, 4,000 bytes | 40,700 | 37,800 |
-| GET, 64,000 bytes | 19,300 | 18,100 |
-| SET, 64,000 bytes | **15,100** | 3,900 |
+| Requests per second | MovKV | Redis 8.6.2 | MovKV / Redis |
+| --- | ---: | ---: | ---: |
+| GET, 100 bytes | 62,700 | 47,800 | 1.31× |
+| SET, 100 bytes | 65,500 | 48,700 | 1.34× |
+| GET, 100 bytes, pipeline of 16 | 722,000 | 294,000 | **2.45×** |
+| SET, 100 bytes, pipeline of 16 | 845,000 | 278,000 | **3.04×** |
+| GET, 4,000 bytes | 49,600 | 38,500 | 1.29× |
+| SET, 4,000 bytes | 52,400 | 41,800 | 1.26× |
+| GET, 64,000 bytes | 20,300 | 17,500 | 1.17× |
+| SET, 64,000 bytes | 19,400 | 3,500 | **5.54×** |
 
-The client used each server's loopback interface for all value sizes. Each run sent 100,000 requests per command (1,000,000 with pipelining). Individual results were within 13% of the median for each case. See [benchmark instructions](tests/README.md#benchmark).
+Ratios use the unrounded medians. These figures are approximate and vary by hardware and workload.
+
+The client used loopback and alternated which server ran first. Each run sent 100,000 requests per command (1,000,000 with pipelining). The largest deviation from a median was 17.7% with pipelining and 13.5% without. See [benchmark instructions](tests/README.md#benchmark).
 
 | Private memory | MovKV | Redis 8.6 |
 | --- | ---: | ---: |

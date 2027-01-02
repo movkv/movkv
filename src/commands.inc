@@ -30,7 +30,7 @@ clock_ms:
 
 // Lookup A (key), B (length). V = 1 for a match in S, 0 for a miss.
 // F points to the link that holds S, or where a missing key belongs.
-// E is the key's tag in the current database. The hash in it is FNV-1a.
+// E holds the key's tag. This hash is local to the in-memory index.
 // P and N survive a lookup so DEL can process multiple keys.
 first_key:
     load_pair A, B, M, ARGS+16
@@ -218,17 +218,14 @@ reclaim:
     diff V, C
     ret
 
-// Pack up to 16 lowercase bytes into two little-endian words at assembly time.
+// Pack the first eight lowercase bytes and count the full name at assembly time.
 // Options use word_is for 2..4 bytes and name_is for 5..8 bytes.
 .macro token text
     .set token_value, 0
-    .set token_tail, 0
     .set token_bits, 0
     .irpc char, \text
         .if token_bits < 64
             .set token_value, token_value | ('\char' << token_bits)
-        .else
-            .set token_tail, token_tail | ('\char' << (token_bits-64))
         .endif
         .set token_bits, token_bits + 8
     .endr
@@ -254,29 +251,36 @@ reclaim:
     jne reply_arity
 .endm
 
-// Keep one alphabetical list. Each expansion emits only comparisons for
-// the current length, so dispatch still skips every other length at runtime.
+// For names of 4..16 bytes except PING, bucket by the first two
+// folded letters and the length. The length replaces the first letter.
+// Given the bucket, length and second letter, the low five bits of
+// the first letter identify it uniquely after the a..z check.
+.macro tail_bytes text
+    .set skip_first, 1
+    .irpc ch, \text
+        .if !skip_first
+            .byte '\ch'
+        .endif
+        .set skip_first, 0
+    .endr
+.endm
 .macro command text, handler
     token \text
-    .if token_bits == command_bits
-        .if token_bits <= 32
+    .if token_bits < 24 || token_bits > 128
+        .error "command names must have 3 to 16 letters"
+    .elseif token_bits == 24
+        .if command_group_no == -1
             cmpi V, token_value
-        .elseif token_bits <= 64
-            compare_name token_value
-        .else
-            lower_name A, 8
-            compare_name token_value
-            jne 1f
-            offset B, A, 8
-            lower_name B, (token_bits/8-8)
-            compare_name token_tail
+            je \handler
         .endif
-        je \handler
-1:
+    .elseif ((token_value ^ (token_value>>8) ^ (token_bits/8)) & 31) == command_group_no
+        .byte token_bits/8
+        tail_bytes \text
+        .short \handler - command_table
     .endif
 .endm
-.macro commands length
-    .set command_bits, 8*\length
+.macro commands group
+    .set command_group_no, \group
     command auth, auth
     command client, client
     command config, config
@@ -314,7 +318,6 @@ reclaim:
     command mset, multi_set
     command persist, persist
     command pexpire, pexpire
-    command ping, ping
     command pttl, pttl
     command quit, quit
     command rpop, list_pop_right
@@ -358,25 +361,54 @@ execute:
     jb reply_unknown
     jne longer_command
     mask V, 0xffffff
-    commands 3
+    commands -1                     // direct comparisons for three-letter names
     jmp reply_unknown
 longer_command:
     cmpi C, 4
     jne long_command
-    commands 4
-    jmp reply_unknown
+    word_is ping
+    je ping
 long_command:
-    .irp length, 5,6,7,8,9,15,16
-        cmpi C, \length
-        jne 9f
-        .if \length <= 8
-            lower_name A, \length
-        .endif
-        commands \length
-        jmp reply_unknown
-9:
+    cmpi C, 16
+    ja reply_unknown
+    command_group                   // [B,F) holds candidates, V is the prefix
+command_entry:
+    cmpr B, F
+    jae reply_unknown
+    load32 D, B, 0
+    cmpr D, V
+    je command_prefix
+command_next:
+    read8 E, B
+    sum B, E
+    plus B, 2
+    jmp command_entry
+command_prefix:
+    num D, 4
+command_check:
+    cmpr D, C
+    je command_match
+    compare_command_byte
+    jne command_next
+    plus D, 1
+    jmp command_check
+command_match:
+    jump_command                    // signed offset from command_table
+// Adjacent offsets delimit each group, including empty ones.
+// Each entry holds a length, the name without its first letter and a handler offset.
+#define COMMAND_GROUPS 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+command_table:
+    .irp id, COMMAND_GROUPS
+        .short command_group_\id - command_table
     .endr
-    jmp reply_unknown
+    .short command_table_end - command_table
+    .irp id, COMMAND_GROUPS
+command_group_\id:
+        commands \id
+    .endr
+#undef COMMAND_GROUPS
+command_table_end:
+    .balign 4, 0
 
 // Log the name too, so the container's log shows what a client is missing.
 // Clients choose these bytes: cut long names and mask anything that could

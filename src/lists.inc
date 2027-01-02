@@ -70,8 +70,7 @@ trim_range:
     lshift N, 3
     sum A, N
     load P, A, -8
-    invoke pair_size
-    sum P, V
+    advance_pair
     invoke first_key                // keeps P
     value_of A, N
     store A, M, ARGS+32

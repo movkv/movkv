@@ -235,8 +235,7 @@ position_compare:
     cmpi V, 0
     jge position_found
 position_next:
-    invoke pair_size
-    sum P, V
+    advance_pair
     jmp sorted_position
 position_found:
     ret

@@ -37,31 +37,34 @@ def measure(ident, requests, pipeline, keys, value_bytes):
 
 def benchmark(args, writer, value_bytes, keys, pipelines):
     cpu = ("--cpus", "0.25")
-    servers = {
-        "MovKV": server(args.arch, options=cpu),
-        "Redis": server(args.arch, image="movkv-redis",
-                        options=(*cpu, "--user", "redis", "--tmpfs", "/data:mode=1777"),
-                        command=("redis-server", "--save", "", "--appendonly", "no")),
-    }
-    for name, instance in servers.items():
-        with instance as port:
+    movkv = server(args.arch, options=cpu)
+    redis = server(args.arch, image="movkv-redis",
+                   options=(*cpu, "--user", "redis", "--tmpfs", "/data:mode=1777"),
+                   command=("redis-server", "--save", "", "--appendonly", "no"))
+    with movkv as movkv_port, redis as redis_port:
+        ports = {"MovKV": movkv_port, "Redis": redis_port}
+        idents = {name: container_id(port) for name, port in ports.items()}
+        for port in ports.values():
             fill(port, keys, value_bytes)
-            ident = container_id(port)
-            for pipeline in pipelines:
-                # With a pipeline, 100,000 SETs can finish in under 100 ms.
-                requests = args.requests or (100_000 if pipeline == 1 else 1_000_000)
-                samples = []
-                for i in range(1, args.runs + 1):
-                    rates = measure(ident, requests, pipeline, keys, value_bytes)
-                    samples.append(rates)
+        for pipeline in pipelines:
+            # With a pipeline, 100,000 SETs can finish in under 100 ms.
+            requests = args.requests or (100_000 if pipeline == 1 else 1_000_000)
+            samples = {name: [] for name in ports}
+            for i in range(1, args.runs + 1):
+                # Take turns, so a change in CPU speed affects both servers.
+                for name in (ports if i % 2 else reversed(ports)):
+                    rates = measure(idents[name], requests, pipeline, keys, value_bytes)
+                    samples[name].append(rates)
                     for cmd, rps in rates.items():
                         writer.writerow([args.arch, name, value_bytes, keys, pipeline, i, requests, cmd, rps])
+            for name, runs in samples.items():
                 for cmd in ("GET", "SET"):
-                    values = [sample[cmd] for sample in samples]
+                    values = [rates[cmd] for rates in runs]
                     median = statistics.median(values)
                     deviation = max(abs(rate / median - 1) for rate in values)
                     print(f"{name} {cmd} {value_bytes:,} bytes, pipeline {pipeline} ({requests:,} requests): "
                           f"{median:,.0f} requests/s, max deviation {deviation:.1%}")
+        for port in ports.values():
             with connect(port) as client:
                 check(client, f":{keys}".encode(), "DBSIZE")
                 check(client, f":{value_bytes}".encode(), "STRLEN", "key:000000000000")

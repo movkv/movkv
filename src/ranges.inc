@@ -296,8 +296,7 @@ range_include:
     store P, F, 0
     plus F, 8
 range_skip:
-    invoke pair_size
-    sum P, V
+    advance_pair
     cmpr P, N
     jb range_index
     offset E, M, WORK
@@ -447,8 +446,7 @@ range_header:
 remove_span:
     invoke first_key
     load P, M, ITEM_END
-    invoke pair_size
-    sum P, V
+    advance_pair
     load A, M, ITEMS
     value_of B, N
     store B, M, ARGS+32

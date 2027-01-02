@@ -48,6 +48,10 @@ def names(port):
             for wrong in [name[:-1], name + "x", name + "\0",
                           *(name[:i] + "j" + name[i + 1:] for i in range(len(name)))]:
                 check(c, unknown, wrong, "a", "b")
+            # The dispatch group uses only five bits of the first letter.
+            # Control bytes and high bytes with the same bits must never match.
+            for first in (ord(name[0]) & 31, ord(name[0]) | 128):
+                check(c, unknown, bytes([first]) + name[1:].encode(), "a", "b")
         for wrong in near:
             check(c, unknown, wrong, "a", 0, -1)
 
@@ -355,6 +359,16 @@ def edges(port):
         error(c, "SET", key + b"!", "x")
         check(c, b"$" + value, "GET", key)
         check(c, b":2", "DEL", b"", key, key)
+
+        # Exercise every tail length and unaligned word loads. SET and MGET
+        # place the same key at different offsets in the input buffer.
+        keys = [key[:n] for n in range(1, 257)]
+        for k in keys:
+            check(c, b"+OK", "SET", k, len(k))
+        for i in range(0, len(keys), 15):
+            batch = keys[i:i + 15]
+            check(c, [b"$%d" % len(k) for k in batch], "MGET", *batch)
+            check(c, b":%d" % len(batch), "DEL", *batch)
 
         for value in ("", "01", "-0", "nan", "+2", "2.0", "1\x00", 2**63,
                       -(2**63) - 1, 2**63 - 1):

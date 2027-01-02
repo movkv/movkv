@@ -3,17 +3,10 @@
 // different ABI, or a failed call leaves the ordinary syscall available.
 clock_name:
     .byte clock_version - . - 1
-#if defined(__aarch64__)
-    .asciz "__kernel_clock_gettime"
+    .asciz VDSO_CLOCK_NAME
 clock_version:
     .byte clock_strings_end - . - 1
-    .asciz "LINUX_2.6.39"
-#else
-    .asciz "__vdso_clock_gettime"
-clock_version:
-    .byte clock_strings_end - . - 1
-    .asciz "LINUX_2.6"
-#endif
+    .asciz VDSO_CLOCK_VERSION
 clock_strings_end:
 .balign 4, 0
 
